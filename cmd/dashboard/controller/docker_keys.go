@@ -28,6 +28,17 @@ func dockerRead[T any](fn handlerFunc[T]) gin.HandlerFunc {
 	})
 }
 
+// The aliases are scoped by the containing JSON object. Unknown keys stay
+// long so neither clients nor the encoder have to guess at a new field.
+var dockerAliases = map[string]byte{
+	"compose": 'o', "network_mode": 'm', "ports": 'p', "created": 'c', "started": 't',
+	"id": 'i', "name": 'n', "image": 'g', "state": 's', "health": 'h', "network": 'w', "published": 'b',
+	"IP": 'a', "PublicPort": 'u', "PrivatePort": 'd', "Type": 'y',
+	"manage": 'm', "summary": 's', "server_time": 't', "base": 'b', "edits": 'e', "removed": 'r', "keep": 'k',
+	"version": 'v', "unchanged": 'u', "polling": 'p', "status": 'q', "updated_at": 'a',
+	"containers": 'c', "changes": 'h', "kind": 'k', "at": 'a', "disabled": 'd', "nodes": 'z', "next": 'x',
+}
+
 // Only for compact JSON produced by json.Marshal on our Docker transport
 // structs. Work in place on a private buffer, never on a shared snapshot.
 // Skip string values (including escaped quotes), IDs used as map keys and
@@ -48,79 +59,8 @@ func dockerKeys(raw []byte) []byte {
 		if i+1 >= len(raw) || raw[i+1] != ':' || i-start < 2 {
 			continue
 		}
-		var k byte
-		switch string(raw[start:i]) {
-		case "compose":
-			k = 'o'
-		case "network_mode":
-			k = 'm'
-		case "ports":
-			k = 'p'
-		case "created":
-			k = 'c'
-		case "started":
-			k = 't'
-		case "id":
-			k = 'i'
-		case "name":
-			k = 'n'
-		case "image":
-			k = 'g'
-		case "state":
-			k = 's'
-		case "health":
-			k = 'h'
-		case "network":
-			k = 'w'
-		case "published":
-			k = 'b'
-		case "IP":
-			k = 'a'
-		case "PublicPort":
-			k = 'u'
-		case "PrivatePort":
-			k = 'd'
-		case "Type":
-			k = 'y'
-		case "manage":
-			k = 'm'
-		case "summary":
-			k = 's'
-		case "server_time":
-			k = 't'
-		case "base":
-			k = 'b'
-		case "edits":
-			k = 'e'
-		case "removed":
-			k = 'r'
-		case "keep":
-			k = 'k'
-		case "version":
-			k = 'v'
-		case "unchanged":
-			k = 'u'
-		case "polling":
-			k = 'p'
-		case "status":
-			k = 'q'
-		case "updated_at":
-			k = 'a'
-		case "containers":
-			k = 'c'
-		case "changes":
-			k = 'h'
-		case "kind":
-			k = 'k'
-		case "at":
-			k = 'a'
-		case "disabled":
-			k = 'd'
-		case "nodes":
-			k = 'z'
-		case "next":
-			k = 'x'
-		default:
+		k, ok := dockerAliases[string(raw[start:i])]
+		if !ok {
 			continue
 		}
 		dst = append(dst, raw[last:start]...)

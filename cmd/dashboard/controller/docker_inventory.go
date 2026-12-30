@@ -21,20 +21,44 @@ func getDockerInventory(c *gin.Context) (*model.DockerInventory, error) {
 	return readDockerInventory(c, false)
 }
 
+// Guests may request only the public tab. An invalid session or PAT must
+// never fall through to the guest projection.
+func dockerIdentity(c *gin.Context) (uint64, bool) {
+	if APITokenFromContext(c) != nil {
+		return 0, false
+	}
+	v, present := c.Get(model.CtxKeyAuthorizedUser)
+	if !present {
+		return 0, true
+	}
+	u, _ := v.(*model.User)
+	if u == nil || u.ID == 0 {
+		return 0, false
+	}
+	return u.ID, true
+}
+
+func dockerNode(c *gin.Context, uid, id uint64) (func(), *model.Server) {
+	release, s, err := singleton.BeginServerControl(id, uid, callerIsAdmin(c))
+	if err != nil {
+		return nil, nil
+	}
+	if !s.HasPermission(c) || !patAllowsServer(c, id) {
+		release()
+		return nil, nil
+	}
+	return release, s
+}
+
 func readDockerInventory(c *gin.Context, tab bool) (*model.DockerInventory, error) {
 	c.Header("Cache-Control", "private, no-store")
 	id, err := strconv.ParseUint(c.Param("id"), 10, 64)
-	user, _ := c.Get(model.CtxKeyAuthorizedUser)
-	caller, _ := user.(*model.User)
-	if err != nil || id == 0 || caller != nil && caller.ID == 0 || APITokenFromContext(c) != nil {
+	uid, valid := dockerIdentity(c)
+	if err != nil || id == 0 || !valid {
 		return nil, singleton.Localizer.ErrorT("permission denied")
 	}
 
 	if tab {
-		var uid uint64
-		if caller != nil {
-			uid = caller.ID
-		}
 		if c.GetHeader("X-Nezha-User") != strconv.FormatUint(uid, 10) {
 			return nil, singleton.Localizer.ErrorT("permission denied")
 		}
@@ -47,41 +71,29 @@ func readDockerInventory(c *gin.Context, tab bool) (*model.DockerInventory, erro
 		if !ok || node == nil || !userCanViewServer(c, node) {
 			return nil, singleton.Localizer.ErrorT("permission denied")
 		}
-		if caller == nil || !node.HasPermission(c) {
-			if mode != "public" || caller == nil && singleton.Conf.ForceAuth {
+		if uid == 0 || !node.HasPermission(c) {
+			if mode != "public" || uid == 0 && singleton.Conf.ForceAuth {
 				return nil, singleton.Localizer.ErrorT("permission denied")
 			}
 			return publicSnapshot(node.DockerInventory(time.Now()), c.Query("probe") == "1"), nil
 		}
 	}
-	if caller == nil {
+	if uid == 0 {
 		return nil, singleton.Localizer.ErrorT("permission denied")
 	}
-	release, s, err := singleton.BeginServerControl(id, caller.ID, caller.Role.IsAdmin())
-	if err != nil {
+	release, s := dockerNode(c, uid, id)
+	if s == nil {
 		return nil, singleton.Localizer.ErrorT("permission denied")
 	}
 	defer release()
-	if !s.HasPermission(c) || !patAllowsServer(c, id) {
-		return nil, singleton.Localizer.ErrorT("permission denied")
-	}
 	now := time.Now()
 	view := s.DockerInventory(now)
-	key := pageKey{caller.ID, s.GetUserID(), id, tab}
+	key := pageKey{uid, s.GetUserID(), id, tab}
+	patch, base := c.Query("patch") == "1", c.Query("version")
 	if tab {
-		return pages.userPage(key, view, c.Query("probe") == "1", c.Query("patch") == "1", c.Query("version"), now), nil
+		return pages.userPage(key, view, c.Query("probe") == "1", patch, base, now), nil
 	}
-
-	if view.Status != "ready" {
-		return &model.DockerInventory{Status: view.Status, UpdatedAt: view.UpdatedAt, Polling: view.Polling}, nil
-	}
-	view = adminProjection(view, caller.Role.IsAdmin())
-	view.ServerTime = now.Unix()
-	if c.Query("patch") == "1" && view.Version != "" {
-		pages.sync(key, &view, c.Query("version"), now)
-	} else if view.Version != "" && view.Version == c.Query("version") {
-		view.Containers, view.Changes, view.Unchanged = nil, nil, true
-	}
+	view = pages.adminPage(key, view, callerIsAdmin(c), patch, base, now)
 	return &view, nil
 }
 
@@ -94,9 +106,8 @@ func registerDocker(auth, optionalAuth *gin.RouterGroup, patForbidden gin.Handle
 }
 
 func dockerAlertAdmin(c *gin.Context) bool {
-	v, _ := c.Get(model.CtxKeyAuthorizedUser)
-	u, _ := v.(*model.User)
-	return u != nil && u.ID != 0 && u.Role.IsAdmin() && APITokenFromContext(c) == nil && singleton.Conf != nil
+	uid, ok := dockerIdentity(c)
+	return ok && uid != 0 && callerIsAdmin(c) && singleton.Conf != nil
 }
 
 func visibility(cfg model.ConfigDashboard) string {
@@ -134,6 +145,5 @@ func controlDocker(c *gin.Context) (*singleton.DockerReply, error) {
 	if err != nil || id == 0 || !dockerAlertAdmin(c) || c.Request.ContentLength < 0 || c.Request.ContentLength > 1536 || c.ShouldBindJSON(&op) != nil {
 		return nil, singleton.Localizer.ErrorT("permission denied")
 	}
-	user := c.MustGet(model.CtxKeyAuthorizedUser).(*model.User)
-	return singleton.ControlDocker(c.Request.Context(), id, user.ID, op)
+	return singleton.ControlDocker(c.Request.Context(), id, getUid(c), op)
 }

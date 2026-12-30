@@ -36,17 +36,8 @@ func expandDockerRows(rows []shortDockerRow) ([]DockerContainer, bool) {
 	}
 	result := make([]DockerContainer, len(rows))
 	for i, r := range rows {
-		c := DockerContainer{ID: r.ID, Name: r.Name, Image: r.Image, State: r.State, Health: r.Health, Mode: r.Mode, Created: r.Created, Started: r.Started, Crash: r.Crash}
-		if r.Compose != nil {
-			idx := 0
-			if *r.Compose {
-				idx = 1
-			}
-			c.Compose = &dockerOrigins[idx]
-		}
-		if len(r.Restarts) <= 192 {
-			c.Restarts = r.Restarts
-		}
+		c := DockerContainer{ID: r.ID, Name: r.Name, Image: r.Image, State: r.State, Health: r.Health, Mode: r.Mode, Created: r.Created, Started: r.Started}
+		c.setEvidence(r.Compose, r.Crash, r.Restarts)
 		if len(r.Ports) > 0 {
 			if string(r.Ports) == `"limit"` {
 				c.Ports = `"limit"`

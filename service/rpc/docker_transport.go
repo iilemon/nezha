@@ -16,37 +16,50 @@ const dockerReportV1 = 0x444f4301
 const dockerDeltaCapability = "nezha-docker-delta"
 const dockerReportV2 = 0x444f4302
 
-func dockerDeltaRequested(ctx context.Context) bool {
-	values := metadata.ValueFromIncomingContext(ctx, dockerDeltaCapability)
-	return len(values) == 1 && values[0] == "2"
+// Unary replies advertise the V2 reader's capabilities. Only explicit,
+// unambiguous stream metadata enables management or changes the wire format.
+func dockerFeature(ctx context.Context, key, version string) bool {
+	values := metadata.ValueFromIncomingContext(ctx, key)
+	return len(values) == 1 && values[0] == version
 }
 
-func dockerRequested(ctx context.Context) bool {
-	values := metadata.ValueFromIncomingContext(ctx, dockerCapability)
-	return len(values) == 1 && values[0] == "1" && singleton.Conf != nil
+func dockerVersion(ctx context.Context) dockerProtocol {
+	if singleton.Conf == nil || !dockerFeature(ctx, dockerCapability, "1") {
+		return noDocker
+	}
+	if dockerFeature(ctx, dockerDeltaCapability, "2") {
+		return inventoryV2
+	}
+	return inventoryV1
 }
 
-func dockerKeysRequested(ctx context.Context) bool {
-	keys := metadata.ValueFromIncomingContext(ctx, "nezha-docker-keys")
-	return len(keys) == 1 && keys[0] == "1"
-}
-func offerDocker(c context.Context) {
-	if dockerRequested(c) {
-		// Header delivery is optional. Old peers continue ordinary monitoring.
-		md := metadata.Pairs(dockerCapability, "1")
-		if dockerDeltaRequested(c) {
-			md.Set(dockerDeltaCapability, "2")
-			if dockerKeysRequested(c) {
-				md.Set("nezha-docker-keys", "1")
-			}
-			md.Set("nezha-docker-compact", "1")
-			md.Set("nezha-docker-network", "1")
-			md.Set("nezha-docker-alerts", "1")
-			md.Set("nezha-docker-control", "1")
-			md.Set("nezha-docker-signals", "1")
-			md.Set("nezha-docker-time-edit", "1")
+func dockerHeader(ctx context.Context) metadata.MD {
+	version := dockerVersion(ctx)
+	if version == noDocker {
+		return nil
+	}
+	md := metadata.Pairs(dockerCapability, "1")
+	if version == inventoryV2 {
+		md.Set(dockerDeltaCapability, "2")
+		if dockerFeature(ctx, "nezha-docker-keys", "1") {
+			md.Set("nezha-docker-keys", "1")
 		}
-		_ = grpc.SetHeader(c, md)
+		for _, feature := range []string{"compact", "network", "alerts", "control", "signals", "time-edit"} {
+			key := "nezha-docker-" + feature
+			if requested := metadata.ValueFromIncomingContext(ctx, key); len(requested) == 0 || len(requested) == 1 && requested[0] == "1" {
+				md.Set(key, "1")
+			}
+		}
+		if len(md.Get("nezha-docker-compact")) == 0 || len(md.Get("nezha-docker-signals")) == 0 {
+			md.Delete("nezha-docker-time-edit")
+		}
+	}
+	return md
+}
+
+func offerDocker(c context.Context) {
+	if header := dockerHeader(c); header != nil {
+		_ = grpc.SetHeader(c, header)
 	}
 }
 
@@ -60,16 +73,11 @@ const (
 
 func bindDocker(server *model.Server, stream pb.NezhaService_RequestTaskServer) dockerProtocol {
 	ctx := stream.Context()
-	if !dockerRequested(ctx) {
-		return noDocker
+	version := dockerVersion(ctx)
+	if version != noDocker {
+		server.EnableDockerStream(stream, version == inventoryV2, dockerFeature(ctx, "nezha-docker-control", "1"), dockerFeature(ctx, "nezha-docker-keys", "1"))
 	}
-	delta := dockerDeltaRequested(ctx)
-	ops := metadata.ValueFromIncomingContext(ctx, "nezha-docker-control")
-	server.EnableDockerStream(stream, delta, len(ops) == 1 && ops[0] == "1", dockerKeysRequested(ctx))
-	if delta {
-		return inventoryV2
-	}
-	return inventoryV1
+	return version
 }
 
 // This adapter only observes results unclaimed by native tasks, MCP and

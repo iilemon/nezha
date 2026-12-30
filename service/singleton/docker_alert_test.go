@@ -176,6 +176,12 @@ func TestDockerCoverageFairAndBounded(t *testing.T) {
 	coverage = m.tick(rules, now.Add(12*time.Second))
 	require.Zero(t, coverage.skipped)
 	require.Len(t, m.watches, 512)
+	// Remove the rule owner's permissions while the inventory is still live.
+	UserLock.Lock()
+	UserInfoMap[5] = model.UserInfo{Role: model.RoleMember}
+	UserLock.Unlock()
+	m.tick(rules, now.Add(15*time.Second))
+	require.Empty(t, m.watches)
 }
 
 func TestDockerPartialRecovery(t *testing.T) {
@@ -254,8 +260,8 @@ func TestDockerPartialRecovery(t *testing.T) {
 	}
 }
 func TestDockerAlertDeliveryGuard(t *testing.T) {
-	ctx := context.WithValue(context.Background(), dockerGuard{}, func() bool { return false })
-	if dockerDeliveryAllowed(ctx) || !dockerDeliveryAllowed(context.Background()) {
+	ctx := context.WithValue(context.Background(), dockerDeliveryKey{}, dockerDelivery{guard: func() bool { return false }})
+	if dockerDeliveryFrom(ctx).allowed() || !dockerDeliveryFrom(context.Background()).allowed() {
 		t.Fatal("guard")
 	}
 	if notificationRetryDelay(0) != 30*time.Second || notificationRetryDelay(time.Hour) != 15*time.Minute {

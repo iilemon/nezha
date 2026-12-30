@@ -48,9 +48,8 @@ func fleetHints(raw string) map[uint64]string {
 // Snapshot projection only. Never call Docker, start a check or return host metadata.
 func dockerFleet(c *gin.Context) (*fleetPage, error) {
 	c.Header("Cache-Control", "private, no-store")
-	u, _ := c.Get(model.CtxKeyAuthorizedUser)
-	caller, _ := u.(*model.User)
-	if caller == nil || caller.ID == 0 || APITokenFromContext(c) != nil {
+	uid, valid := dockerIdentity(c)
+	if !valid || uid == 0 {
 		return nil, errors.New("permission denied")
 	}
 	result := &fleetPage{Nodes: []fleetNode{}}
@@ -69,12 +68,8 @@ func dockerFleet(c *gin.Context) (*fleetPage, error) {
 	slices.Sort(ids)
 	now := time.Now()
 	for _, id := range ids {
-		release, s, err := singleton.BeginServerControl(id, caller.ID, caller.Role.IsAdmin())
-		if err != nil {
-			continue
-		}
-		if !s.HasPermission(c) || !patAllowsServer(c, id) {
-			release()
+		release, s := dockerNode(c, uid, id)
+		if s == nil {
 			continue
 		}
 		if len(result.Nodes) == fleetBatch {
@@ -82,13 +77,10 @@ func dockerFleet(c *gin.Context) (*fleetPage, error) {
 			result.Next = result.Nodes[fleetBatch-1].ID
 			break
 		}
-		v := adminProjection(s.DockerInventory(now), caller.Role.IsAdmin())
-		if v.Status == "ready" && v.Version != "" {
-			v.ServerTime = now.Unix()
-			pages.sync(pageKey{caller.ID, s.GetUserID(), id, false}, &v, versions[id], now)
-		} else {
-			// The fleet counts live observations only. Never retain stale rows in a browser.
-			v = model.DockerInventory{Status: v.Status, UpdatedAt: v.UpdatedAt}
+		key := pageKey{uid, s.GetUserID(), id, false}
+		v := pages.adminPage(key, s.DockerInventory(now), callerIsAdmin(c), true, versions[id], now)
+		if v.Status != "ready" {
+			v.Polling = false
 		}
 		result.Nodes = append(result.Nodes, fleetNode{ID: id, Name: s.Name, DockerInventory: v})
 		release()

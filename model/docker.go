@@ -86,18 +86,24 @@ var (
 	dockerState = regexp.MustCompile("^(created|restarting|running|removing|paused|exited|dead)$")
 )
 
+// Both receivers must still own the negotiated stream at publication.
+func (s *Server) dockerReceiver(stream pb.NezhaService_RequestTaskServer, delta bool) (*taskStreamHolder, *dockerSnapshot) {
+	h := s.taskStream.Load()
+	if h == nil || h.s != stream {
+		return nil, nil
+	}
+	prev := h.docker.Load()
+	if prev == nil || prev.delta != delta || prev.owner != s.GetUserID() {
+		return nil, nil
+	}
+	return h, prev
+}
+
 // One receiver per stream. Never keep agent-provided errors, raw JSON or
 // partial results. Unknown keys are discarded by the typed projection.
 func (s *Server) ReportDocker(stream pb.NezhaService_RequestTaskServer, ok bool, data string, now time.Time) {
-	h := s.taskStream.Load()
-	if h == nil || h.s != stream {
-		return
-	}
-	prev := h.docker.Load()
-	if prev == nil || prev.delta || prev.owner != s.GetUserID() {
-		return
-	}
-	if prev.Status != "pending" && now.Sub(prev.lastAttempt) < time.Second {
+	h, prev := s.dockerReceiver(stream, false)
+	if prev == nil || prev.Status != "pending" && now.Sub(prev.lastAttempt) < time.Second {
 		return
 	}
 	next := *prev

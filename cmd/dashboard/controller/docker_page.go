@@ -130,6 +130,21 @@ func packPage(rows []model.DockerContainer) []model.DockerContainer {
 	return rows
 }
 
+// Single-server and fleet responses share the same authorized projection.
+func (p *pageCache) adminPage(k pageKey, v model.DockerInventory, admin, patch bool, base string, now time.Time) model.DockerInventory {
+	if v.Status != "ready" || v.Version == "" {
+		return model.DockerInventory{Status: v.Status, UpdatedAt: v.UpdatedAt, Polling: v.Polling}
+	}
+	v = adminProjection(v, admin)
+	v.ServerTime = now.Unix()
+	if patch {
+		p.sync(k, &v, base, now)
+	} else if base == v.Version {
+		v.Containers, v.Changes, v.Unchanged = nil, nil, true
+	}
+	return v
+}
+
 // Run only after server authorization. A role change invalidates both
 // version hints and patch bases, including after cache eviction.
 func adminProjection(v model.DockerInventory, admin bool) model.DockerInventory {

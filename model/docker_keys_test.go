@@ -1,6 +1,7 @@
 package model
 
 import (
+	"encoding/json"
 	pb "github.com/nezhahq/nezha/proto"
 	"github.com/stretchr/testify/require"
 	"strings"
@@ -33,4 +34,18 @@ func TestNegotiatedDockerRows(t *testing.T) {
 	send(7, `{"f":[]}`)
 	require.Equal(t, "ready", snap.Status)
 	require.Empty(t, snap.Containers)
+}
+
+func TestDockerEvidenceVocabularyParity(t *testing.T) {
+	var long DockerContainer
+	for _, restart := range []string{"12 13", strings.Repeat("1", 193)} {
+		require.NoError(t, json.Unmarshal([]byte(`{"compose":true,"crash":true,"restarts":"`+restart+`"}`), &long))
+		compose := true
+		rows, ok := expandDockerRows([]shortDockerRow{{Compose: &compose, Crash: true, Restarts: restart}})
+		require.True(t, ok)
+		require.True(t, rows[0] == long)
+		if len(restart) > 192 {
+			require.Empty(t, long.Restarts)
+		}
+	}
 }

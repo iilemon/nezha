@@ -57,3 +57,26 @@ func TestDockerInventoryRejectsPAT(t *testing.T) {
 	defer resp.Body.Close()
 	require.Equal(t, http.StatusForbidden, resp.StatusCode)
 }
+
+func TestDockerReadIdentity(t *testing.T) {
+	cleanup, uid := setupMCPTest(t)
+	defer cleanup()
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest("GET", "/?probe=1", nil)
+	c.Params = gin.Params{{Key: "id", Value: "7"}}
+	c.Request.Header.Set("X-Nezha-User", "0")
+	for _, invalid := range []any{(*model.User)(nil), &model.User{}, "not-a-user"} {
+		c.Set(model.CtxKeyAuthorizedUser, invalid)
+		_, err := getUserContainers(c)
+		require.Error(t, err)
+		_, err = dockerFleet(c)
+		require.Error(t, err)
+	}
+	c.Set(model.CtxKeyAuthorizedUser, &model.User{Common: model.Common{ID: uid}, Role: model.RoleAdmin})
+	c.Set(apiTokenCtxKey, &model.APIToken{})
+	require.False(t, dockerAlertAdmin(c))
+	_, err := dockerFleet(c)
+	require.Error(t, err)
+	_, err = getDockerInventory(c)
+	require.Error(t, err)
+}

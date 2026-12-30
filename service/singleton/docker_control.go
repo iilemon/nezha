@@ -166,14 +166,7 @@ func ControlDocker(ctx context.Context, id, user uint64, op DockerOperation) (*D
 			rel()
 			return nil, invalidDocker
 		}
-		return rel, nil
-	}
-	admit := func() (func(), error) {
-		rel, e := authorize(true)
-		if e != nil {
-			return nil, e
-		}
-		if confirm {
+		if dispatch && confirm {
 			pauseDocker(id, op.Name, false)
 			if op.Action == "port" {
 				pauseDocker(id, "ndm-"+op.ID[:24], true)
@@ -181,7 +174,7 @@ func ControlDocker(ctx context.Context, id, user uint64, op DockerOperation) (*D
 		}
 		return rel, nil
 	}
-	if s.QueueTaskGuarded(&pb.Task{Type: DockerControlType, Data: string(raw)}, admit) != nil {
+	if s.QueueTaskGuarded(&pb.Task{Type: DockerControlType, Data: string(raw)}, func() (func(), error) { return authorize(true) }) != nil {
 		return nil, invalidDocker
 	}
 	unknown := func() (*DockerReply, error) {

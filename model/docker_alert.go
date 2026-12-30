@@ -18,18 +18,21 @@ func (r *DockerContainer) UnmarshalJSON(raw []byte) error {
 	if err := json.Unmarshal(raw, &v); err != nil {
 		return err
 	}
-	if r.Compose != nil {
-		if *r.Compose {
+	r.setEvidence(r.Compose, v.Crash, v.Restarts)
+	return nil
+}
+
+func (r *DockerContainer) setEvidence(compose *bool, crash bool, restarts string) {
+	r.Compose, r.Crash, r.Restarts = nil, crash, ""
+	if compose != nil {
+		r.Compose = &dockerOrigins[0]
+		if *compose {
 			r.Compose = &dockerOrigins[1]
-		} else {
-			r.Compose = &dockerOrigins[0]
 		}
 	}
-	r.Crash = v.Crash
-	if len(v.Restarts) <= 192 {
-		r.Restarts = v.Restarts
+	if len(restarts) <= 192 {
+		r.Restarts = restarts
 	}
-	return nil
 }
 
 type DockerCondition struct {
