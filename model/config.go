@@ -46,6 +46,10 @@ type ConfigForGuests struct {
 }
 
 type ConfigDashboard struct {
+	// Local configuration only. Not editable through the settings endpoint.
+	EnableDockerUserTab   bool `koanf:"enable_docker_user_tab" json:"enable_docker_user_tab,omitempty"`
+	EnableDockerDiscovery bool `koanf:"enable_docker_discovery" json:"enable_docker_discovery,omitempty"`
+
 	InstallHost string `koanf:"install_host" json:"install_host,omitempty"`
 	// AgentTLS controls the transport emitted by Agent installation commands.
 	// false intentionally supports trusted private networks and does not provide

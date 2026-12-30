@@ -1,0 +1,188 @@
+package model
+
+import (
+	"encoding/json"
+	"strconv"
+	"strings"
+	"sync/atomic"
+	"time"
+
+	pb "github.com/nezhahq/nezha/proto"
+)
+
+// The client cache key must not repeat across streams or process restarts.
+var dockerEpoch = strconv.FormatInt(time.Now().UnixNano(), 36)
+var dockerVersion atomic.Uint64
+
+func nextDockerVersion() string {
+	return dockerEpoch + "-" + strconv.FormatUint(dockerVersion.Add(1), 36)
+}
+
+type dockerEdit struct {
+	Name   string `json:"n"`
+	State  string `json:"s"`
+	Health string `json:"h"`
+}
+type dockerPatch struct {
+	Edit   map[string]dockerEdit `json:"edit"`
+	Full   []DockerContainer     `json:"full"`
+	Upsert []DockerContainer     `json:"upsert"`
+	Remove []string              `json:"remove"`
+}
+
+func expandImages(rows []DockerContainer) bool {
+	if len(rows) > 512 {
+		return false
+	}
+	for i, r := range rows {
+		if !strings.HasPrefix(r.Image, "^") {
+			continue
+		}
+		j, err := strconv.Atoi(r.Image[1:])
+		if err != nil || j < 0 || j >= i || r.Image != "^"+strconv.Itoa(j) {
+			return false
+		}
+		source := rows[j]
+		rows[i].Image = source.Image
+	}
+	return true
+}
+
+// Build a new candidate first. Deletions must name a current ID, and an ID
+// cannot be mutated twice. Validate the entire list before publishing it.
+func (p dockerPatch) apply(old []DockerContainer) []DockerContainer {
+	if p.Full != nil {
+		if p.Upsert != nil || p.Remove != nil || p.Edit != nil || !expandImages(p.Full) {
+			return nil
+		}
+		return validateRows(p.Full)
+	}
+	if old == nil || !expandImages(p.Upsert) || len(p.Edit) > 512 || len(p.Remove) > 512 {
+		return nil
+	}
+	rows := make(map[string]DockerContainer, len(old))
+	seen := map[string]bool{}
+	for _, r := range old {
+		rows[r.ID] = r
+	}
+	for _, id := range p.Remove {
+		if _, ok := rows[id]; !ok {
+			return nil
+		}
+		delete(rows, id)
+		seen[id] = true
+	}
+	for id, e := range p.Edit {
+		r, ok := rows[id]
+		if !ok || seen[id] {
+			return nil
+		}
+		r.Name, r.State, r.Health = e.Name, e.State, e.Health
+		rows[id] = r
+		seen[id] = true
+	}
+	for _, r := range p.Upsert {
+		if seen[r.ID] {
+			return nil
+		}
+		seen[r.ID] = true
+		rows[r.ID] = r
+	}
+	if len(rows) > 512 {
+		return nil
+	}
+	out := make([]DockerContainer, 0, len(rows))
+	for _, r := range rows {
+		out = append(out, r)
+	}
+	return validateRows(out)
+}
+
+// ReceiveDocker runs on the sole RequestTask receiver. Return true to ask
+// for a full checkpoint on a gap. A successful checkpoint can skip a gap;
+// stale messages never rewind the stream.
+func (s *Server) ReceiveDocker(stream pb.NezhaService_RequestTaskServer, r *pb.TaskResult, now time.Time) bool {
+	h := s.taskStream.Load()
+	if h == nil || h.s != stream {
+		return false
+	}
+	prev := h.docker.Load()
+	if prev == nil || !prev.delta || prev.owner != s.GetUserID() {
+		return false
+	}
+	next := *prev
+	if r.Type == TaskTypeKeepalive {
+		if !next.heartbeat(r.Data, now) {
+			return false
+		}
+	} else {
+		if r.Id <= prev.seq || now.Sub(prev.lastFrame) < 200*time.Millisecond {
+			return false
+		}
+		next.lastFrame = now
+		next.receive(r, now)
+	}
+	next.lastAttempt = now
+	ask := next.desynced && now.Sub(next.lastRequest) >= 5*time.Second
+	if ask {
+		next.lastRequest = now
+	}
+	h.docker.Store(&next)
+	return ask
+}
+
+func (s *dockerSnapshot) receive(r *pb.TaskResult, now time.Time) {
+	s.Status = "error"
+	s.scanLate = false
+	if !r.Successful && r.Id == s.seq+1 && !s.desynced {
+		s.seq = r.Id
+		return
+	}
+	consecutive := r.Id == s.seq+1 && !s.desynced
+	s.desynced = true
+	var p dockerPatch
+	if !r.Successful || len(r.Data) > 512<<10 || len(r.Data) < 2 || r.Data[0] != '{' || json.Unmarshal([]byte(r.Data), &p) != nil {
+		return
+	}
+	if p.Full == nil && (!consecutive || (p.Edit == nil && p.Upsert == nil && p.Remove == nil && r.Data != "{}")) {
+		return
+	}
+	rows := p.apply(s.Containers)
+	if rows == nil {
+		return
+	}
+	s.seq = r.Id
+	s.desynced = false
+	s.accept(rows, now)
+}
+
+func (s *dockerSnapshot) heartbeat(text string, now time.Time) bool {
+	if len(text) > 48 {
+		return false
+	}
+	a, rest, ok := strings.Cut(text, ":")
+	if !ok {
+		return false
+	}
+	b, mode, ok := strings.Cut(rest, ":")
+	if !ok || (mode != "e" && mode != "p") {
+		return false
+	}
+	seq, e1 := strconv.ParseUint(a, 10, 64)
+	age, e2 := strconv.ParseUint(b, 10, 32)
+	if e1 != nil || e2 != nil || seq < s.seq || seq == 0 {
+		return false
+	}
+	s.Polling = mode == "p"
+	s.scanLate = age > 360
+	if seq > s.seq || s.desynced {
+		s.Status = "error"
+		s.desynced = true
+	} else if !s.scanLate && s.Status == "ready" {
+		checked := now.Unix() - int64(age)
+		if checked > s.UpdatedAt+1 {
+			s.UpdatedAt = checked
+		}
+	}
+	return true
+}

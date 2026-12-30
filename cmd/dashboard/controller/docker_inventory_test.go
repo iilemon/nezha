@@ -1,0 +1,60 @@
+package controller
+
+import (
+	"net/http"
+	"net/http/httptest"
+	"testing"
+
+	"github.com/gin-gonic/gin"
+	"github.com/stretchr/testify/require"
+
+	"github.com/nezhahq/nezha/model"
+	"github.com/nezhahq/nezha/service/singleton"
+)
+
+func TestDockerInventoryPermissions(t *testing.T) {
+	cleanup, owner := setupMCPTest(t)
+	defer cleanup()
+	read := func(id string, user *model.User) (*model.DockerInventory, error) {
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest("GET", "/api/v1/server/"+id+"/containers", nil)
+		c.Params = gin.Params{{Key: "id", Value: id}}
+		if user != nil {
+			c.Set(model.CtxKeyAuthorizedUser, user)
+		}
+		result, err := getDockerInventory(c)
+		require.Equal(t, "private, no-store", c.Writer.Header().Get("Cache-Control"))
+		return result, err
+	}
+	alice := &model.User{Common: model.Common{ID: owner}, Role: model.RoleMember}
+	bob := &model.User{Common: model.Common{ID: 200}, Role: model.RoleMember}
+	result, err := read("7", alice)
+	require.NoError(t, err)
+	require.Equal(t, "disabled", result.Status)
+	singleton.Conf.EnableDockerDiscovery = true
+	_, err = read("7", nil)
+	require.Error(t, err)
+	_, foreign := read("7", bob)
+	_, unknown := read("9999", bob)
+	require.Error(t, foreign)
+	require.EqualError(t, unknown, foreign.Error())
+	result, err = read("7", alice)
+	require.NoError(t, err)
+	require.Equal(t, "offline", result.Status)
+	bob.Role = model.RoleAdmin
+	_, err = read("7", bob)
+	require.NoError(t, err)
+}
+
+func TestDockerInventoryRejectsPAT(t *testing.T) {
+	cleanup, uid := setupMCPTest(t)
+	defer cleanup()
+	_, plain := mkToken(t, uid, []string{model.ScopeServerRead, model.ScopeServerWrite}, []uint64{7})
+	r := gin.New()
+	r.GET("/api/v1/server/:id/containers", apiTokenAuthMiddleware(), restPATForbiddenMiddleware(), commonHandler(getDockerInventory))
+	ts := httptest.NewServer(r)
+	defer ts.Close()
+	resp := doReq(t, ts, "GET", "/api/v1/server/7/containers", plain)
+	defer resp.Body.Close()
+	require.Equal(t, http.StatusForbidden, resp.StatusCode)
+}

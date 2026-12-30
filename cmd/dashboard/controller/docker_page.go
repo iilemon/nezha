@@ -1,0 +1,118 @@
+package controller
+
+import (
+	"github.com/nezhahq/nezha/model"
+	"slices"
+	"strconv"
+	"sync"
+	"time"
+)
+
+type pageKey struct{ caller, owner, node uint64 }
+type pageBase struct {
+	view model.DockerInventory
+	at   time.Time
+}
+type pageCache struct {
+	mu    sync.Mutex
+	items map[pageKey]pageBase
+	rows  int
+}
+
+var pages = pageCache{items: map[pageKey]pageBase{}}
+
+// Keep only the last page per authorized reader, sharing immutable strings.
+// No per-stream history grows with event volume. Cache misses always send full.
+func (p *pageCache) sync(k pageKey, v *model.DockerInventory, base string, now time.Time) {
+	p.mu.Lock()
+	old, ok := p.items[k]
+	if ok {
+		p.rows -= len(old.view.Containers)
+		delete(p.items, k)
+	}
+	for len(p.items) >= 64 || p.rows+len(v.Containers) > 4096 {
+		var victim pageKey
+		var oldest time.Time
+		for key, b := range p.items {
+			if oldest.IsZero() || b.at.Before(oldest) {
+				oldest = b.at
+				victim = key
+			}
+		}
+		p.rows -= len(p.items[victim].view.Containers)
+		delete(p.items, victim)
+	}
+	p.items[k] = pageBase{*v, now}
+	p.rows += len(v.Containers)
+	p.mu.Unlock()
+	if !ok || base == "" || old.view.Version != base || old.view.Session != v.Session || now.Sub(old.at) >= time.Minute {
+		v.Containers = packPage(v.Containers)
+		return
+	}
+	if v.Version == base {
+		v.Containers = nil
+		v.Changes = nil
+		v.Unchanged = true
+		return
+	}
+	v.Base = base
+	seen := make(map[string]model.DockerContainer, len(old.view.Containers))
+	for _, r := range old.view.Containers {
+		seen[r.ID] = r
+	}
+	var upsert []model.DockerContainer
+	for _, r := range v.Containers {
+		before, exists := seen[r.ID]
+		delete(seen, r.ID)
+		if exists {
+			if before == r {
+				continue
+			}
+			before.Name, before.State, before.Health = r.Name, r.State, r.Health
+			if before == r {
+				if v.Edits == nil {
+					v.Edits = map[string][3]string{}
+				}
+				v.Edits[r.ID] = [3]string{r.Name, r.State, r.Health}
+				continue
+			}
+		}
+		upsert = append(upsert, r)
+	}
+	for id := range seen {
+		v.Removed = append(v.Removed, id)
+	}
+	v.Containers = packPage(upsert)
+	// Changes are newest first. Keep a prefix of the old history as suffix.
+	for n := min(len(old.view.Changes), len(v.Changes)); n > 0; n-- {
+		split := len(v.Changes) - n
+		if slices.Equal(old.view.Changes[:n], v.Changes[split:]) {
+			v.Keep = n
+			v.Changes = v.Changes[:split]
+			break
+		}
+	}
+}
+func packPage(rows []model.DockerContainer) []model.DockerContainer {
+	if len(rows) < 2 {
+		return rows
+	}
+	seen := make(map[model.DockerContainer]int, len(rows))
+	var out []model.DockerContainer
+	for i, r := range rows {
+		r.Created, r.Started = 0, 0
+		r.ID, r.Name, r.State, r.Health = "", "", "", ""
+		if j, ok := seen[r]; ok {
+			if out == nil {
+				out = slices.Clone(rows)
+			}
+			out[i].Image = "^" + strconv.Itoa(j)
+		} else {
+			seen[r] = i
+		}
+	}
+	if out != nil {
+		return out
+	}
+	return rows
+}

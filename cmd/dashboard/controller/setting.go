@@ -50,6 +50,8 @@ func listConfig(c *gin.Context) (*model.SettingResponse, error) {
 		configForGuests := config.ConfigForGuests
 		var configDashboard model.ConfigDashboard
 		if authorized {
+			configDashboard.EnableDockerDiscovery = config.EnableDockerDiscovery
+			configDashboard.EnableDockerUserTab = config.EnableDockerUserTab
 			configDashboard.AgentTLS = config.AgentTLS
 			// Reuse the committed snapshot instead of racing host persistence/rollback.
 			configDashboard.InstallHost = config.InstallHost
