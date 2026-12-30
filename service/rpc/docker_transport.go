@@ -44,6 +44,7 @@ func offerDocker(c context.Context) {
 			md.Set("nezha-docker-alerts", "1")
 			md.Set("nezha-docker-control", "1")
 			md.Set("nezha-docker-signals", "1")
+			md.Set("nezha-docker-time-edit", "1")
 		}
 		_ = grpc.SetHeader(c, md)
 	}

@@ -18,9 +18,10 @@ func nextDockerVersion() string {
 }
 
 type dockerEdit struct {
-	Name   string `json:"n"`
-	State  string `json:"s"`
-	Health string `json:"h"`
+	Started *int64 `json:"t,omitempty"`
+	Name    string `json:"n"`
+	State   string `json:"s"`
+	Health  string `json:"h"`
 }
 type dockerPatch struct {
 	Epoch   uint64                `json:"epoch"`
@@ -77,6 +78,9 @@ func (p dockerPatch) apply(old []DockerContainer) []DockerContainer {
 		r, ok := rows[id]
 		if !ok || seen[id] {
 			return nil
+		}
+		if e.Started != nil {
+			r.Started = *e.Started
 		}
 		r.Name, r.State, r.Health = e.Name, e.State, e.Health
 		rows[id] = r
