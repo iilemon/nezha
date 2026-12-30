@@ -49,3 +49,31 @@ func TestDockerPages(t *testing.T) {
 	require.LessOrEqual(t, len(p.items), 64)
 	require.LessOrEqual(t, p.rows, 4096)
 }
+
+func TestDockerAdminAfterEviction(t *testing.T) {
+	for _, size := range []int{1, 100} {
+		p := pageCache{items: map[pageKey]pageBase{}}
+		start := time.Unix(100, 0)
+		rows := make([]model.DockerContainer, size)
+		read := func(id uint64, base, version string) model.DockerInventory {
+			v := model.DockerInventory{Version: version, Session: "a", Containers: rows, Changes: []model.DockerChange{{Kind: "added"}}}
+			p.sync(pageKey{1, 1, id, false}, &v, base, start.Add(time.Duration(id)))
+			return v
+		}
+		for id := uint64(1); id <= 65; id++ {
+			read(id, "", "first")
+		}
+		require.NotContains(t, p.items, pageKey{1, 1, 1, false})
+		for id := uint64(1); id <= 65; id++ {
+			v := read(id, "first", "first")
+			require.True(t, v.Unchanged)
+			require.Nil(t, v.Containers)
+			require.Nil(t, v.Changes)
+		}
+		v := read(1, "first", "second")
+		require.False(t, v.Unchanged)
+		require.Empty(t, v.Base)
+		require.Len(t, v.Containers, size)
+		require.Len(t, v.Changes, 1)
+	}
+}

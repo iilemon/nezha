@@ -25,7 +25,7 @@ type pageCache struct {
 var pages = pageCache{items: map[pageKey]pageBase{}}
 
 // Keep only the last page per authorized reader, sharing immutable strings.
-// No per-stream history grows with event volume. Cache misses always send full.
+// No per-stream history grows with event volume. Changed versions need a cached base.
 func (p *pageCache) sync(k pageKey, v *model.DockerInventory, base string, now time.Time) {
 	if len(v.Containers) > 512 {
 		*v = model.DockerInventory{Status: "error"}
@@ -33,6 +33,14 @@ func (p *pageCache) sync(k pageKey, v *model.DockerInventory, base string, now t
 	}
 	p.mu.Lock()
 	old, ok := p.items[k]
+	// A fleet can exceed the page or row budget. After authorization, an
+	// exact live version is sufficient for an unchanged admin response.
+	// Do not displace another reader's base to cache unchanged rows.
+	if !ok && !k.tab && base != "" && base == v.Version {
+		p.mu.Unlock()
+		v.Containers, v.Changes, v.Unchanged = nil, nil, true
+		return
+	}
 	if ok {
 		p.rows -= len(old.view.Containers)
 		delete(p.items, k)
