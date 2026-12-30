@@ -167,6 +167,15 @@ func TestDockerCoverageFairAndBounded(t *testing.T) {
 	coverage = m.tick(rules, now.Add(9*time.Second))
 	require.Zero(t, coverage.skipped)
 	require.Len(t, m.watches, 512+8)
+	// Filters with no matches must not strand capacity either.
+	m = dockerMonitor{}
+	for _, a := range rules[1:] {
+		a.Rules[0].Docker.Name = ""
+		a.Rules[0].Docker.Image = "other"
+	}
+	coverage = m.tick(rules, now.Add(12*time.Second))
+	require.Zero(t, coverage.skipped)
+	require.Len(t, m.watches, 512)
 }
 
 func TestDockerPartialRecovery(t *testing.T) {

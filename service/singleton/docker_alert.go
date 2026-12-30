@@ -79,6 +79,10 @@ func dockerObservation(s *model.Server, now time.Time) model.DockerInventory {
 	return s.DockerInventory(now)
 }
 
+func matchesContainer(p *model.DockerCondition, r model.DockerContainer) bool {
+	return (p.Name == "" || p.Name == r.Name) && (p.Image == "" || p.Image == r.Image)
+}
+
 func (m *dockerMonitor) tick(rules []*model.AlertRule, now time.Time) dockerCoverage {
 	var coverage dockerCoverage
 	if m.watches == nil {
@@ -102,32 +106,53 @@ func (m *dockerMonitor) tick(rules []*model.AlertRule, now time.Time) dockerCove
 		}
 		byRule[k.rule][k.name] = w
 	}
-	// An engine or exact-name rule can never use more than one slot.
-	// Share the remainder among broad rules, retaining observed incidents.
-	broad, budget := len(rules), dockerWatchLimit
-	for _, a := range rules {
-		if p := a.Rules[0].Docker; p.Kind == "engine" || p.Name != "" {
-			broad--
-			budget--
+	// Only budget when the remaining slots could actually be exhausted.
+	// Satisfy small demands first, without evicting existing incidents.
+	var quotas map[*model.AlertRule]int
+	observedAt := time.Now()
+	free := dockerWatchLimit - len(m.watches)
+	if len(rules)*512 > free {
+		quotas = make(map[*model.AlertRule]int, len(rules))
+		order := slices.Clone(rules)
+		for _, a := range order {
+			s, ok := ServerShared.Get(a.DockerTarget())
+			if !ok || s == nil || !userIsAdmin(a.UserID) {
+				continue
+			}
+			p := a.Rules[0].Docker
+			if p.Kind == "engine" {
+				if byRule[a][""] == nil {
+					quotas[a] = 1
+				}
+			} else if v := dockerObservation(s, observedAt); v.Status == "ready" {
+				for _, r := range v.Containers {
+					if byRule[a][r.Name] == nil && matchesContainer(p, r) {
+						quotas[a]++
+					}
+				}
+			}
+		}
+		slices.SortStableFunc(order, func(a, b *model.AlertRule) int { return quotas[a] - quotas[b] })
+		for i, a := range order {
+			remaining := len(order) - i
+			quotas[a] = min(quotas[a], (free+remaining-1)/remaining)
+			free -= quotas[a]
 		}
 	}
-	budget = max(0, budget)
 	for _, a := range rules {
 		p := a.Rules[0].Docker
-		limit := 1
-		if p.Kind != "engine" && p.Name == "" {
-			limit = (budget + broad - 1) / broad
-			budget -= limit
-			broad--
-		}
 		sid := a.DockerTarget()
 		server, ok := ServerShared.Get(sid)
 		if !ok || server == nil || !userIsAdmin(a.UserID) {
 			continue
 		}
-		v := dockerObservation(server, time.Now())
+		v := dockerObservation(server, observedAt)
 		pending := byRule[a]
 		used := len(pending)
+		limit := dockerWatchLimit
+		if quotas != nil {
+			limit = used + quotas[a]
+		}
 		skipped := 0
 		visit := func(name string, r model.DockerContainer) {
 			k := dockerWatchKey{a, name}
@@ -162,7 +187,7 @@ func (m *dockerMonitor) tick(rules []*model.AlertRule, now time.Time) dockerCove
 			visit("", model.DockerContainer{})
 		} else if v.Status == "ready" {
 			for _, r := range v.Containers {
-				if (p.Name == "" || p.Name == r.Name) && (p.Image == "" || p.Image == r.Image) {
+				if matchesContainer(p, r) {
 					visit(r.Name, r)
 				}
 			}
