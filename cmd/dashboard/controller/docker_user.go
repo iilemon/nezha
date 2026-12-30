@@ -30,7 +30,8 @@ func userSnapshot(v model.DockerInventory, probe bool, version string) *model.Do
 	}
 	out.Containers = make([]model.DockerContainer, len(v.Containers))
 	for i, r := range v.Containers {
-		out.Containers[i] = model.DockerContainer{ID: r.ID, Name: r.Name, Image: r.Image, State: r.State, Health: r.Health, Created: r.Created, Started: r.Started}
+		network, published := r.NetworkSummary()
+		out.Containers[i] = model.DockerContainer{Network: network, Published: published, ID: r.ID, Name: r.Name, Image: r.Image, State: r.State, Health: r.Health, Created: r.Created, Started: r.Started}
 	}
 	return out
 }

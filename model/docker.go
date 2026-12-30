@@ -5,19 +5,24 @@ import (
 	"regexp"
 	"slices"
 	"sort"
+	"strings"
 	"time"
 
 	pb "github.com/nezhahq/nezha/proto"
 )
 
 type DockerContainer struct {
-	Created int64  `json:"created,omitempty"`
-	Started int64  `json:"started,omitempty"`
-	ID      string `json:"id"`
-	Name    string `json:"name"`
-	Image   string `json:"image"`
-	State   string `json:"state"`
-	Health  string `json:"health,omitempty"`
+	Mode      string      `json:"network_mode,omitempty"`
+	Ports     DockerPorts `json:"ports,omitempty"`
+	Network   string      `json:"network,omitempty"`
+	Published string      `json:"published,omitempty"`
+	Created   int64       `json:"created,omitempty"`
+	Started   int64       `json:"started,omitempty"`
+	ID        string      `json:"id"`
+	Name      string      `json:"name"`
+	Image     string      `json:"image"`
+	State     string      `json:"state"`
+	Health    string      `json:"health,omitempty"`
 }
 
 type DockerChange struct {
@@ -124,7 +129,16 @@ func validateRows(rows []DockerContainer) []DockerContainer {
 		return nil
 	}
 	ids, names := map[string]bool{}, map[string]bool{}
+	size := 0
 	for i, r := range rows {
+		rows[i].Network, rows[i].Published = "", ""
+		if len(r.Mode) > 255 || !dockerName.MatchString(strings.TrimPrefix(r.Mode, "container:")) {
+			rows[i].Mode = ""
+		}
+		size += len(r.Ports)
+		if size > (256<<10)+512*7 {
+			return nil
+		}
 		if r.Created < 0 || r.Created > 253402300799 {
 			rows[i].Created = 0
 		}

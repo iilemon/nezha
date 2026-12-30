@@ -33,6 +33,7 @@ func offerDocker(c context.Context) {
 		if dockerDeltaRequested(c) {
 			md.Set(dockerDeltaCapability, "2")
 			md.Set("nezha-docker-compact", "1")
+			md.Set("nezha-docker-network", "1")
 			if singleton.Conf.EnableDockerUserTab {
 				md.Set("nezha-docker-signals", "1")
 			}

@@ -112,22 +112,39 @@ func packPage(rows []model.DockerContainer) []model.DockerContainer {
 	if len(rows) < 2 {
 		return rows
 	}
-	seen := make(map[model.DockerContainer]int, len(rows))
+	seen := make(map[string]int, len(rows))
 	var out []model.DockerContainer
 	for i, r := range rows {
-		r.Created, r.Started = 0, 0
-		r.ID, r.Name, r.State, r.Health = "", "", "", ""
-		if j, ok := seen[r]; ok {
+		if j, ok := seen[r.Image]; ok {
 			if out == nil {
 				out = slices.Clone(rows)
 			}
 			out[i].Image = "^" + strconv.Itoa(j)
 		} else {
-			seen[r] = i
+			seen[r.Image] = i
 		}
 	}
 	if out != nil {
 		return out
 	}
 	return rows
+}
+
+// Run only after server authorization. A role change invalidates both
+// version hints and patch bases, including after cache eviction.
+func adminProjection(v model.DockerInventory, admin bool) model.DockerInventory {
+	if admin || v.Status != "ready" {
+		return v
+	}
+	if v.Version != "" {
+		v.Version = "m-" + v.Version
+	}
+	v.Session = "m-" + v.Session
+	v.Containers = slices.Clone(v.Containers)
+	for i := range v.Containers {
+		r := &v.Containers[i]
+		r.Network, r.Published = r.NetworkSummary()
+		r.Mode, r.Ports = "", ""
+	}
+	return v
 }

@@ -85,7 +85,7 @@ func dockerFleet(c *gin.Context) (*fleetPage, error) {
 			result.Next = result.Nodes[fleetBatch-1].ID
 			break
 		}
-		v := s.DockerInventory(now)
+		v := adminProjection(s.DockerInventory(now), caller.Role.IsAdmin())
 		if v.Status == "ready" && v.Version != "" {
 			pages.sync(pageKey{caller.ID, s.GetUserID(), id, false}, &v, versions[id], now)
 		} else {

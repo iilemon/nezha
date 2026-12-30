@@ -53,6 +53,7 @@ func readDockerInventory(c *gin.Context, tab bool) (*model.DockerInventory, erro
 	if view.Status != "ready" {
 		return &model.DockerInventory{Status: view.Status, UpdatedAt: view.UpdatedAt, Polling: view.Polling}, nil
 	}
+	view = adminProjection(view, caller.Role.IsAdmin())
 	if c.Query("patch") == "1" && view.Version != "" {
 		pages.sync(key, &view, c.Query("version"), now)
 	} else if view.Version != "" && view.Version == c.Query("version") {
