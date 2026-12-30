@@ -12,7 +12,6 @@ import (
 )
 
 const dockerCapability = "nezha-docker-discovery"
-const dockerReportV1 = 0x444f4301
 const dockerDeltaCapability = "nezha-docker-delta"
 const dockerReportV2 = 0x444f4302
 
@@ -23,36 +22,26 @@ func dockerFeature(ctx context.Context, key, version string) bool {
 	return len(values) == 1 && values[0] == version
 }
 
-func dockerVersion(ctx context.Context) dockerProtocol {
-	if singleton.Conf == nil || !dockerFeature(ctx, dockerCapability, "1") {
-		return noDocker
-	}
-	if dockerFeature(ctx, dockerDeltaCapability, "2") {
-		return inventoryV2
-	}
-	return inventoryV1
+func dockerNegotiated(ctx context.Context) bool {
+	return singleton.Conf != nil && dockerFeature(ctx, dockerCapability, "1") && dockerFeature(ctx, dockerDeltaCapability, "2")
 }
 
 func dockerHeader(ctx context.Context) metadata.MD {
-	version := dockerVersion(ctx)
-	if version == noDocker {
+	if !dockerNegotiated(ctx) {
 		return nil
 	}
-	md := metadata.Pairs(dockerCapability, "1")
-	if version == inventoryV2 {
-		md.Set(dockerDeltaCapability, "2")
-		if dockerFeature(ctx, "nezha-docker-keys", "1") {
-			md.Set("nezha-docker-keys", "1")
+	md := metadata.Pairs(dockerCapability, "1", dockerDeltaCapability, "2")
+	if dockerFeature(ctx, "nezha-docker-keys", "1") {
+		md.Set("nezha-docker-keys", "1")
+	}
+	for _, feature := range []string{"compact", "network", "alerts", "control", "signals", "time-edit"} {
+		key := "nezha-docker-" + feature
+		if requested := metadata.ValueFromIncomingContext(ctx, key); len(requested) == 0 || len(requested) == 1 && requested[0] == "1" {
+			md.Set(key, "1")
 		}
-		for _, feature := range []string{"compact", "network", "alerts", "control", "signals", "time-edit"} {
-			key := "nezha-docker-" + feature
-			if requested := metadata.ValueFromIncomingContext(ctx, key); len(requested) == 0 || len(requested) == 1 && requested[0] == "1" {
-				md.Set(key, "1")
-			}
-		}
-		if len(md.Get("nezha-docker-compact")) == 0 || len(md.Get("nezha-docker-signals")) == 0 {
-			md.Delete("nezha-docker-time-edit")
-		}
+	}
+	if len(md.Get("nezha-docker-compact")) == 0 || len(md.Get("nezha-docker-signals")) == 0 {
+		md.Delete("nezha-docker-time-edit")
 	}
 	return md
 }
@@ -63,42 +52,32 @@ func offerDocker(c context.Context) {
 	}
 }
 
-type dockerProtocol uint8
-
-const (
-	noDocker dockerProtocol = iota
-	inventoryV1
-	inventoryV2
-)
+type dockerProtocol bool
 
 func bindDocker(server *model.Server, stream pb.NezhaService_RequestTaskServer) dockerProtocol {
 	ctx := stream.Context()
-	version := dockerVersion(ctx)
-	if version != noDocker {
-		server.EnableDockerStream(stream, version == inventoryV2, dockerFeature(ctx, "nezha-docker-control", "1"), dockerFeature(ctx, "nezha-docker-keys", "1"))
+	if !dockerNegotiated(ctx) {
+		return false
 	}
-	return version
+	server.EnableDockerStream(stream, dockerFeature(ctx, "nezha-docker-control", "1"), dockerFeature(ctx, "nezha-docker-keys", "1"))
+	return true
 }
 
 // This adapter only observes results unclaimed by native tasks, MCP and
 // service monitoring. Stream identity and owner are checked by the model.
 func (protocol dockerProtocol) observe(server *model.Server, stream pb.NezhaService_RequestTaskServer, r *pb.TaskResult) {
-	switch protocol {
-	case inventoryV1:
-		if r.GetType() == dockerReportV1 {
-			server.ReportDocker(stream, r.GetSuccessful(), r.GetData(), time.Now())
+	if !protocol {
+		return
+	}
+	switch r.GetType() {
+	case singleton.DockerControlType:
+		if r.GetId() == 0 && server.CurrentDockerStream(stream) {
+			singleton.DockerResult(server, r.GetData())
 		}
-	case inventoryV2:
-		switch r.GetType() {
-		case singleton.DockerControlType:
-			if r.GetId() == 0 && server.CurrentDockerStream(stream) {
-				singleton.DockerResult(server, r.GetData())
-			}
-		case model.TaskTypeKeepalive, dockerReportV2:
-			if server.ReceiveDocker(stream, r, time.Now()) {
-				// A dropped request is retried on the next mismatched heartbeat.
-				_ = server.QueueTask(&pb.Task{Type: dockerReportV2})
-			}
+	case model.TaskTypeKeepalive, dockerReportV2:
+		if server.ReceiveDocker(stream, r, time.Now()) {
+			// A dropped request is retried on the next mismatched heartbeat.
+			_ = server.QueueTask(&pb.Task{Type: dockerReportV2})
 		}
 	}
 }

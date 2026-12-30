@@ -46,9 +46,7 @@ type ConfigForGuests struct {
 }
 
 type ConfigDashboard struct {
-	// A legacy opt-in may migrate to members only, never to public visibility.
-	EnableDockerUserTab bool   `koanf:"enable_docker_user_tab" json:"-"`
-	DockerVisibility    string `koanf:"docker_visibility" json:"docker_visibility,omitempty"`
+	DockerVisibility string `koanf:"docker_visibility" json:"docker_visibility,omitempty"`
 
 	InstallHost string `koanf:"install_host" json:"install_host,omitempty"`
 	// AgentTLS controls the transport emitted by Agent installation commands.

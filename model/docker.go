@@ -1,7 +1,6 @@
 package model
 
 import (
-	"encoding/json"
 	"regexp"
 	"slices"
 	"sort"
@@ -63,7 +62,6 @@ type dockerSnapshot struct {
 	owner       uint64
 	lastAttempt time.Time
 	shortKeys   bool
-	delta       bool
 	seq         uint64
 	desynced    bool
 	scanLate    bool
@@ -71,9 +69,12 @@ type dockerSnapshot struct {
 	lastRequest time.Time
 }
 
-func (s *Server) EnableDockerStream(stream pb.NezhaService_RequestTaskServer, delta bool, features ...bool) {
+func (s *Server) EnableDockerStream(stream pb.NezhaService_RequestTaskServer, manage, shortKeys bool) {
 	if h := s.taskStream.Load(); h != nil && h.s == stream {
-		h.docker.Store(&dockerSnapshot{DockerInventory: DockerInventory{Status: "pending", Manage: delta && len(features) > 0 && features[0]}, owner: s.GetUserID(), delta: delta, shortKeys: delta && len(features) == 2 && features[1], lastAttempt: time.Now()})
+		h.docker.Store(&dockerSnapshot{
+			DockerInventory: DockerInventory{Status: "pending", Manage: manage},
+			owner:           s.GetUserID(), shortKeys: shortKeys, lastAttempt: time.Now(),
+		})
 	}
 }
 
@@ -85,35 +86,6 @@ var (
 	dockerImage = regexp.MustCompile("^[a-zA-Z0-9_./:@+\\[\\]-]+$")
 	dockerState = regexp.MustCompile("^(created|restarting|running|removing|paused|exited|dead)$")
 )
-
-// Both receivers must still own the negotiated stream at publication.
-func (s *Server) dockerReceiver(stream pb.NezhaService_RequestTaskServer, delta bool) (*taskStreamHolder, *dockerSnapshot) {
-	h := s.taskStream.Load()
-	if h == nil || h.s != stream {
-		return nil, nil
-	}
-	prev := h.docker.Load()
-	if prev == nil || prev.delta != delta || prev.owner != s.GetUserID() {
-		return nil, nil
-	}
-	return h, prev
-}
-
-// One receiver per stream. Never keep agent-provided errors, raw JSON or
-// partial results. Unknown keys are discarded by the typed projection.
-func (s *Server) ReportDocker(stream pb.NezhaService_RequestTaskServer, ok bool, data string, now time.Time) {
-	h, prev := s.dockerReceiver(stream, false)
-	if prev == nil || prev.Status != "pending" && now.Sub(prev.lastAttempt) < time.Second {
-		return
-	}
-	next := *prev
-	next.lastAttempt = now
-	next.Status = "error"
-	if rows := parseDocker(ok, data); rows != nil {
-		next.accept(rows, now)
-	}
-	h.docker.Store(&next)
-}
 
 func (snap *dockerSnapshot) accept(rows []DockerContainer, now time.Time) {
 	snap.Status = "ready"
@@ -129,14 +101,6 @@ func (snap *dockerSnapshot) accept(rows []DockerContainer, now time.Time) {
 	if snap.Session == "" {
 		snap.Session = snap.Version
 	}
-}
-
-func parseDocker(ok bool, data string) []DockerContainer {
-	var rows []DockerContainer
-	if !ok || len(data) > 512<<10 || json.Unmarshal([]byte(data), &rows) != nil || rows == nil || len(rows) > 512 {
-		return nil
-	}
-	return validateRows(rows)
 }
 
 func validateRows(rows []DockerContainer) []DockerContainer {

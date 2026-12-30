@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/nezhahq/nezha/model"
+	pb "github.com/nezhahq/nezha/proto"
 )
 
 // Fixed read-only inventory, no deliveries, multiple rules on one live node.
@@ -15,7 +16,7 @@ func BenchmarkDockerSameNode(b *testing.B) {
 	model.InitServer(s)
 	stream := newCapturedTaskStream()
 	s.SetTaskStream(stream)
-	s.EnableDockerStream(stream, false)
+	s.EnableDockerStream(stream, false, false)
 	lease := s.AttachStateStream(alertTestStateStream{})
 	defer lease.Clear()
 	rows := make([]model.DockerContainer, 64)
@@ -27,7 +28,7 @@ func BenchmarkDockerSameNode(b *testing.B) {
 		b.Fatal(err)
 	}
 	now := time.Now()
-	s.ReportDocker(stream, true, string(raw), now)
+	s.ReceiveDocker(stream, &pb.TaskResult{Type: 0x444f4302, Id: 1, Successful: true, Data: `{"full":` + string(raw) + `}`}, now)
 	if !lease.UpdateState(&model.HostState{}, now) || len(dockerObservation(s, time.Now()).Containers) != len(rows) {
 		b.Fatal("missing sample")
 	}

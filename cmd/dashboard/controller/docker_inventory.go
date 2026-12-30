@@ -114,10 +114,6 @@ func visibility(cfg model.ConfigDashboard) string {
 	switch cfg.DockerVisibility {
 	case "authorized", "public":
 		return cfg.DockerVisibility
-	case "":
-		if cfg.EnableDockerUserTab {
-			return "authorized"
-		}
 	}
 	return "hidden"
 }
@@ -128,10 +124,10 @@ func setDockerVisibility(c *gin.Context) (any, error) {
 	}
 	cfg := singleton.Conf
 	return nil, cfg.WithWriteLock(func(save func() error) error {
-		before, legacy := cfg.DockerVisibility, cfg.EnableDockerUserTab
-		cfg.DockerVisibility, cfg.EnableDockerUserTab = form.Mode, false
+		before := cfg.DockerVisibility
+		cfg.DockerVisibility = form.Mode
 		if err := save(); err != nil {
-			cfg.DockerVisibility, cfg.EnableDockerUserTab = before, legacy
+			cfg.DockerVisibility = before
 			return err
 		}
 		return nil

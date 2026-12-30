@@ -15,7 +15,7 @@ func TestDockerDeltaAndKeepalive(t *testing.T) {
 	InitServer(s)
 	stream := &raceProbeStream{}
 	s.SetTaskStream(stream)
-	s.EnableDockerStream(stream, true)
+	s.EnableDockerStream(stream, false, false)
 	now := time.Now()
 	send := func(seq uint64, p any) bool {
 		now = now.Add(time.Second)

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/nezhahq/nezha/model"
+	pb "github.com/nezhahq/nezha/proto"
 	"github.com/patrickmn/go-cache"
 	"github.com/stretchr/testify/require"
 	"strings"
@@ -125,7 +126,7 @@ func TestDockerCoverageFairAndBounded(t *testing.T) {
 	defer lease.Clear()
 	stream := newCapturedTaskStream()
 	server.SetTaskStream(stream)
-	server.EnableDockerStream(stream, false)
+	server.EnableDockerStream(stream, false, false)
 	replaceServerSharedForSecurityTest(t, server)
 	replaceUserInfoMapForSecurityTest(t, map[uint64]model.UserInfo{5: {Role: model.RoleAdmin}})
 	now := time.Now()
@@ -134,7 +135,11 @@ func TestDockerCoverageFairAndBounded(t *testing.T) {
 	for i := 0; i < 512; i++ {
 		rows = append(rows, fmt.Sprintf(`{"id":"%064x","name":"app%03d","image":"sample","state":"running"}`, i+1, i))
 	}
-	server.ReportDocker(stream, true, "["+strings.Join(rows, ",")+"]", now)
+	report := func(seq uint64, at time.Time) {
+		data := `{"full":[` + strings.Join(rows, ",") + `]}`
+		require.False(t, server.ReceiveDocker(stream, &pb.TaskResult{Type: 0x444f4302, Id: seq, Successful: true, Data: data}, at))
+	}
+	report(1, now)
 	rules := make([]*model.AlertRule, 9)
 	for i := range rules {
 		rules[i] = &model.AlertRule{Common: model.Common{ID: uint64(i + 1), UserID: 5}, NotificationGroupID: 3, TriggerMode: 1,
@@ -151,7 +156,7 @@ func TestDockerCoverageFairAndBounded(t *testing.T) {
 	retained := m.watches[dockerWatchKey{rules[0], "app000"}]
 	retained.active = true
 	rows[0] = strings.Replace(rows[0], "app000", "newname", 1)
-	server.ReportDocker(stream, true, "["+strings.Join(rows, ",")+"]", now.Add(3*time.Second))
+	report(2, now.Add(3*time.Second))
 	coverage = m.tick(rules, now.Add(3*time.Second))
 	require.Positive(t, coverage.skipped)
 	require.Same(t, retained, m.watches[dockerWatchKey{rules[0], "app000"}])

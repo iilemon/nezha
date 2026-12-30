@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	pb "github.com/nezhahq/nezha/proto"
 	"github.com/stretchr/testify/require"
 )
 
@@ -18,9 +19,14 @@ func TestDockerLifecycle(t *testing.T) {
 	s.SetTaskStream(stream)
 	view := func() DockerInventory { return s.DockerInventory(now) }
 	require.Equal(t, "unavailable", view().Status)
-	s.ReportDocker(stream, true, "[]", now)
+	var seq uint64
+	checkpoint := func(data string) {
+		seq++
+		s.ReceiveDocker(stream, &pb.TaskResult{Id: seq, Type: 0x444f4302, Successful: true, Data: `{"full":` + data + `}`}, now)
+	}
+	checkpoint("[]")
 	require.Equal(t, "unavailable", view().Status)
-	s.EnableDockerStream(stream, false)
+	s.EnableDockerStream(stream, false, false)
 	require.Equal(t, "pending", view().Status)
 	a := DockerContainer{ID: strings.Repeat("a", 64), Name: "web", Image: "registry:5000/app:1", State: "running"}
 	b := DockerContainer{ID: strings.Repeat("b", 64), Name: "cache", Image: "redis:7", State: "paused"}
@@ -28,7 +34,7 @@ func TestDockerLifecycle(t *testing.T) {
 		now = now.Add(5 * time.Second)
 		data, err := json.Marshal(rows)
 		require.NoError(t, err)
-		s.ReportDocker(stream, true, string(data), now)
+		checkpoint(string(data))
 	}
 	report(a)
 	require.Empty(t, view().Changes)
@@ -42,7 +48,7 @@ func TestDockerLifecycle(t *testing.T) {
 	last := view()
 	for _, raw := range []string{"null", "[{}]", strings.Repeat(" ", (512<<10)+1)} {
 		now = now.Add(5 * time.Second)
-		s.ReportDocker(stream, true, raw, now)
+		checkpoint(raw)
 		require.Equal(t, "error", view().Status)
 		require.Equal(t, last.UpdatedAt, view().UpdatedAt)
 		require.Equal(t, last.Containers, view().Containers)
@@ -81,12 +87,17 @@ func TestDockerDiffRenameAndReuse(t *testing.T) {
 
 func TestDockerReportProjection(t *testing.T) {
 	row := `{"id":"` + strings.Repeat("a", 64) + `","name":"api","state":"running","image":"r/api:1","env":"PRIVATE"}`
-	rows := parseDocker(true, "["+row+"]")
+	project := func(ok bool, data string) []DockerContainer {
+		var snap dockerSnapshot
+		snap.receive(&pb.TaskResult{Id: 1, Successful: ok, Data: `{"full":` + data + `}`}, time.Now())
+		return snap.Containers
+	}
+	rows := project(true, "["+row+"]")
 	require.Len(t, rows, 1)
 	data, err := json.Marshal(rows)
 	require.NoError(t, err)
 	require.NotContains(t, string(data), "PRIVATE")
-	require.Nil(t, parseDocker(true, "["+row+","+row+"]"))
-	require.Nil(t, parseDocker(false, "[]"))
-	require.Nil(t, parseDocker(true, "["+strings.Replace(row, "running", "private", 1)+"]"))
+	require.Nil(t, project(true, "["+row+","+row+"]"))
+	require.Nil(t, project(false, "[]"))
+	require.Nil(t, project(true, "["+strings.Replace(row, "running", "private", 1)+"]"))
 }

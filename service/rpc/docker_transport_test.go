@@ -18,37 +18,34 @@ func TestDockerProtocolIsolation(t *testing.T) {
 	v := metadata.Pairs(dockerCapability, "1", dockerDeltaCapability, "2")
 	ctx := metadata.NewIncomingContext(t.Context(), v)
 
-	if dockerVersion(ctx) != inventoryV2 {
+	if !dockerNegotiated(ctx) {
 		t.Fatal("lost negotiation")
 	}
-	if dockerVersion(t.Context()) != noDocker {
+	if dockerNegotiated(t.Context()) {
 		t.Fatal("native peer")
 	}
 	v.Append(dockerCapability, "1")
-	if dockerVersion(metadata.NewIncomingContext(t.Context(), v)) != noDocker {
+	if dockerNegotiated(metadata.NewIncomingContext(t.Context(), v)) {
 		t.Fatal("ambiguous request")
 	}
 	seen := map[uint64]bool{}
 	if model.IsMCPRPCResult(model.TaskTypeKeepalive) || model.IsServiceSentinelNeeded(model.TaskTypeKeepalive) {
 		t.Fatal("native heartbeat was claimed by another dispatcher")
 	}
-	for _, kind := range []uint64{dockerReportV1, dockerReportV2, singleton.DockerControlType} {
+	for _, kind := range []uint64{dockerReportV2, singleton.DockerControlType} {
 		if seen[kind] || kind <= model.TaskTypeUpgradeFromDashboard || kind == model.TaskTypeKeepalive || model.IsMCPRPCResult(kind) || model.IsServiceSentinelNeeded(kind) {
 			t.Fatalf("upstream collision: %d", kind)
 		}
 		seen[kind] = true
 	}
-	noDocker.observe(nil, nil, &pb.TaskResult{Type: singleton.DockerControlType})
-	inventoryV1.observe(nil, nil, &pb.TaskResult{Type: singleton.DockerControlType})
-	for _, kind := range []uint64{model.TaskTypeCommand, model.TaskTypeExec, model.TaskTypeHTTPGet, 999} {
+	dockerProtocol(false).observe(nil, nil, &pb.TaskResult{Type: singleton.DockerControlType})
+	for _, kind := range []uint64{model.TaskTypeCommand, model.TaskTypeExec, model.TaskTypeHTTPGet, 999, 0x444f4301} {
 		// No model access is allowed on unrecognized/native tasks.
-		for _, proto := range []dockerProtocol{noDocker, inventoryV1, inventoryV2} {
+		for _, proto := range []dockerProtocol{false, true} {
 			proto.observe(nil, nil, &pb.TaskResult{Type: kind})
 		}
 	}
-	noDocker.observe(nil, nil, &pb.TaskResult{Type: dockerReportV2})
-	inventoryV1.observe(nil, nil, &pb.TaskResult{Type: dockerReportV2})
-	inventoryV2.observe(nil, nil, &pb.TaskResult{Type: dockerReportV1})
+	dockerProtocol(false).observe(nil, nil, &pb.TaskResult{Type: dockerReportV2})
 }
 
 type dockerTaskStream struct {
@@ -70,13 +67,14 @@ func TestDockerIndependentNegotiation(t *testing.T) {
 		protocol      dockerProtocol
 		manage, short bool
 	}{
-		{"legacy", nil, inventoryV1, false, false},
-		{"legacy-with-options", []string{"nezha-docker-keys", "1", "nezha-docker-control", "1"}, inventoryV1, false, false},
-		{"explicit", []string{dockerDeltaCapability, "2", "nezha-docker-keys", "1", "nezha-docker-control", "1"}, inventoryV2, true, true},
-		{"reconnected", []string{dockerDeltaCapability, "2"}, inventoryV2, false, false},
-		{"duplicate-control", []string{dockerDeltaCapability, "2", "nezha-docker-control", "1", "nezha-docker-control", "1", "nezha-docker-keys", "1"}, inventoryV2, false, true},
-		{"unsupported-keys", []string{dockerDeltaCapability, "2", "nezha-docker-keys", "9", "nezha-docker-control", "1"}, inventoryV2, true, false},
-		{"duplicate-delta", []string{dockerDeltaCapability, "2", dockerDeltaCapability, "2"}, inventoryV1, false, false},
+		{"discovery-only", nil, false, false, false},
+		{"missing-delta-with-options", []string{"nezha-docker-keys", "1", "nezha-docker-control", "1"}, false, false, false},
+		{"explicit", []string{dockerDeltaCapability, "2", "nezha-docker-keys", "1", "nezha-docker-control", "1"}, true, true, true},
+		{"reconnected", []string{dockerDeltaCapability, "2"}, true, false, false},
+		{"duplicate-control", []string{dockerDeltaCapability, "2", "nezha-docker-control", "1", "nezha-docker-control", "1", "nezha-docker-keys", "1"}, true, false, true},
+		{"unsupported-keys", []string{dockerDeltaCapability, "2", "nezha-docker-keys", "9", "nezha-docker-control", "1"}, true, true, false},
+		{"duplicate-delta", []string{dockerDeltaCapability, "2", dockerDeltaCapability, "2"}, false, false, false},
+		{"unknown-delta", []string{dockerDeltaCapability, "3", "nezha-docker-control", "1"}, false, false, false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			md := metadata.Pairs(append([]string{dockerCapability, "1"}, tt.extra...)...)
@@ -90,7 +88,12 @@ func TestDockerIndependentNegotiation(t *testing.T) {
 			if bindDocker(node, stream) != tt.protocol || node.DockerInventory(time.Now()).Manage != tt.manage {
 				t.Fatal("unexpected capability")
 			}
-			if tt.protocol == inventoryV2 {
+			if !tt.protocol {
+				tt.protocol.observe(node, stream, &pb.TaskResult{Type: dockerReportV2, Id: 1, Successful: true, Data: `{"full":[]}`})
+				if len(header) != 0 || node.DockerInventory(time.Now()).Status != "unavailable" || node.GetTaskStream() != stream {
+					t.Fatal("unnegotiated stream must remain native")
+				}
+			} else {
 				frame := `{"full":[]}`
 				if tt.short {
 					frame = `{"f":[]}`

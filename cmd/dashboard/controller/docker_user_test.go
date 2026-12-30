@@ -26,7 +26,7 @@ func TestDockerUserTab(t *testing.T) {
 	v, err := getUserContainers(c)
 	require.NoError(t, err)
 	require.Equal(t, "disabled", v.Status)
-	singleton.Conf.EnableDockerUserTab = true
+	singleton.Conf.DockerVisibility = "authorized"
 	v, err = getUserContainers(c)
 	require.NoError(t, err)
 	require.Equal(t, "offline", v.Status)
@@ -103,7 +103,8 @@ func TestDockerPublicAccess(t *testing.T) {
 	c.Request = httptest.NewRequest("GET", "/api/v1/server/7/containers/tab?patch=1&version=spoof", nil)
 	c.Request.Header.Set("X-Nezha-User", "0")
 	c.Params = gin.Params{{Key: "id", Value: "7"}}
-	singleton.Conf.EnableDockerUserTab = true
+	require.Equal(t, "hidden", visibility(model.ConfigDashboard{}))
+	singleton.Conf.DockerVisibility = "authorized"
 	require.Equal(t, "authorized", visibility(singleton.Conf.ConfigDashboard))
 	_, err := getUserContainers(c)
 	require.Error(t, err)

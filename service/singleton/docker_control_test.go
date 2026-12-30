@@ -22,7 +22,7 @@ func TestDockerControlInFlight(t *testing.T) {
 			s := &model.Server{Common: model.Common{ID: 7, UserID: 8}}
 			model.InitServer(s)
 			s.SetTaskStream(stream)
-			s.EnableDockerStream(stream, true, true)
+			s.EnableDockerStream(stream, true, false)
 			replaceServerSharedForSecurityTest(t, s)
 			op := DockerOperation{ID: strings.Repeat("a", 64), Name: "app", Action: "restart", Token: strings.Repeat("b", 32)}
 			now := time.Now()

@@ -107,8 +107,12 @@ func (p dockerPatch) apply(old []DockerContainer) []DockerContainer {
 // for a full checkpoint on a gap. A successful checkpoint can skip a gap;
 // stale messages never rewind the stream.
 func (s *Server) ReceiveDocker(stream pb.NezhaService_RequestTaskServer, r *pb.TaskResult, now time.Time) bool {
-	h, prev := s.dockerReceiver(stream, true)
-	if prev == nil {
+	h := s.taskStream.Load()
+	if h == nil || h.s != stream {
+		return false
+	}
+	prev := h.docker.Load()
+	if prev == nil || prev.owner != s.GetUserID() {
 		return false
 	}
 	next := *prev
