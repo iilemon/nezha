@@ -24,6 +24,7 @@ type dockerEdit struct {
 	Health string `json:"h"`
 }
 type dockerPatch struct {
+	Epoch   uint64                `json:"epoch"`
 	Sampled int64                 `json:"sampled"`
 	Edit    map[string]dockerEdit `json:"edit"`
 	Full    []DockerContainer     `json:"full"`
@@ -153,6 +154,9 @@ func (s *dockerSnapshot) receive(r *pb.TaskResult, now time.Time) {
 	rows := p.apply(s.Containers)
 	if rows == nil {
 		return
+	}
+	if p.Full != nil {
+		s.EventEpoch = p.Epoch
 	}
 	// Bound agent clock error. Older senders do not attest their clock.
 	for i, r := range rows {

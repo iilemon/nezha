@@ -35,6 +35,7 @@ type DockerChange struct {
 }
 
 type DockerInventory struct {
+	EventEpoch uint64               `json:"-"`
 	EngineDown bool                 `json:"-"`
 	ServerTime int64                `json:"server_time,omitempty"`
 	Session    string               `json:"-"`

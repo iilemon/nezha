@@ -17,7 +17,7 @@ func TestDockerWindows(t *testing.T) {
 		t.Run(tt.kind, func(t *testing.T) {
 			var w dockerWatch
 			rule := &model.Rule{Docker: &model.DockerCondition{Kind: tt.kind, Count: 3}, Duration: uint64(tt.duration)}
-			v := model.DockerInventory{Session: "s", Status: "ready"}
+			v := model.DockerInventory{Session: "s", Status: "ready", EventEpoch: 1}
 			r := model.DockerContainer{ID: "a", State: "running", Health: "healthy"}
 			sample := func(sec int) bool {
 				known, bad := w.observe(rule, v, r, time.Unix(1000+int64(sec), 0))
@@ -44,6 +44,11 @@ func TestDockerWindows(t *testing.T) {
 				if ok, bad := w.observe(rule, v, r, time.Unix(1301, 0)); !ok || bad {
 					t.Fatal("restart expiry")
 				}
+				v.EventEpoch = 0
+				if ok, _ := w.observe(rule, v, r, time.Unix(1302, 0)); ok {
+					t.Fatal("legacy restart recovery")
+				}
+				v.EventEpoch = 1
 				v.Polling = true
 				if ok, _ := w.observe(rule, v, r, time.Unix(1302, 0)); ok {
 					t.Fatal("polling")
@@ -101,5 +106,40 @@ func TestDockerAlertDeliveryGuard(t *testing.T) {
 	}
 	if notificationRetryDelay(0) != 30*time.Second || notificationRetryDelay(time.Hour) != 15*time.Minute {
 		t.Fatal("backoff")
+	}
+}
+
+func TestDockerAlertBackoffAndRecovery(t *testing.T) {
+	var m dockerMonitor
+	w := new(dockerWatch)
+	a := &model.AlertRule{Rules: []*model.Rule{{Type: "docker", Docker: &model.DockerCondition{Kind: "engine"}}}}
+	k := dockerWatchKey{a, ""}
+	now := time.Unix(100, 0)
+	sample := func(sent, ok bool, at time.Time) {
+		w.sending = sent
+		w.cancel = func() {}
+		w.result = make(chan bool, 1)
+		w.result <- ok
+		m.transition(k, w, nil, true, sent, at)
+	}
+	sample(true, false, now)
+	if w.active || w.retry != now.Add(30*time.Second) {
+		t.Fatal("initial failure")
+	}
+	sample(true, false, now.Add(30*time.Second))
+	if w.active || w.retry != now.Add(90*time.Second) {
+		t.Fatal("retry")
+	}
+	sample(true, true, now.Add(90*time.Second))
+	if !w.active || w.backoff != 0 {
+		t.Fatal("incident")
+	}
+	m.transition(k, w, nil, false, false, now.Add(93*time.Second))
+	if !w.active {
+		t.Fatal("unknown resolved")
+	}
+	sample(false, true, now.Add(96*time.Second))
+	if w.active {
+		t.Fatal("recovery")
 	}
 }

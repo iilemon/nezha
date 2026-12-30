@@ -16,6 +16,7 @@ type dockerWatchKey struct {
 	name string
 }
 type dockerWatch struct {
+	epoch                        uint64
 	id, session                  string
 	since, last, coverage, retry time.Time
 	backoff                      time.Duration
@@ -86,7 +87,7 @@ func (m *dockerMonitor) tick(rules []*model.AlertRule, now time.Time) {
 		if !ok || server == nil || !userIsAdmin(a.UserID) {
 			continue
 		}
-		v := dockerObservation(server, now)
+		v := dockerObservation(server, time.Now())
 		p := a.Rules[0].Docker
 		pending := byRule[a]
 		visit := func(name string, r model.DockerContainer) {
@@ -122,7 +123,7 @@ func (m *dockerMonitor) tick(rules []*model.AlertRule, now time.Time) {
 		}
 	}
 	for k, w := range m.watches {
-		if w.last != now {
+		if !w.last.Equal(now) {
 			if w.cancel != nil {
 				w.cancel()
 			}
@@ -137,6 +138,10 @@ func (w *dockerWatch) observe(rule *model.Rule, v model.DockerInventory, r model
 	p := rule.Docker
 	ready := v.Status == "ready"
 	gap := w.session != v.Session || now.Before(w.last) || now.Sub(w.last) > 2*model.AlertSampleInterval
+	if w.epoch != v.EventEpoch {
+		w.coverage = time.Time{}
+		w.epoch = v.EventEpoch
+	}
 	w.last, w.session = now, v.Session
 	if r.ID != "" && w.id != r.ID {
 		gap = true
@@ -163,7 +168,7 @@ func (w *dockerWatch) observe(rule *model.Rule, v model.DockerInventory, r model
 			known = running && (r.Health == "healthy" || r.Health == "unhealthy")
 			bad = r.Health == "unhealthy"
 		case "restart":
-			if !v.Polling && (running || r.State == "restarting" || r.State == "exited") {
+			if v.EventEpoch != 0 && !v.Polling && (running || r.State == "restarting" || r.State == "exited") {
 				if w.coverage.IsZero() {
 					w.coverage = now
 				}
