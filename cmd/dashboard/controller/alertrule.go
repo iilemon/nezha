@@ -24,8 +24,10 @@ import (
 // @Success 200 {object} model.CommonResponse[[]model.AlertRule]
 // @Router /alert-rule [get]
 func listAlertRule(c *gin.Context) ([]*model.AlertRule, error) {
+	c.Header("Cache-Control", "private, no-store")
+	showDocker := dockerRuleClient(c) && dockerAlertAdmin(c)
 	rows := singleton.CopyAlertRules()
-	return slices.DeleteFunc(rows, func(a *model.AlertRule) bool { return a.HasDocker() && !dockerAlertAdmin(c) }), nil
+	return slices.DeleteFunc(rows, func(a *model.AlertRule) bool { return a.HasDocker() && !showDocker }), nil
 }
 
 // alertRuleWriteMu serializes alert rule writes with server deletion cleanup.
@@ -102,8 +104,8 @@ func updateAlertRule(c *gin.Context) (any, error) {
 		return nil, err
 	}
 
-	var arf model.AlertRuleForm
-	if err := c.ShouldBindJSON(&arf); err != nil {
+	arf, rev, err := bindRuleEdit(c)
+	if err != nil {
 		return 0, err
 	}
 
@@ -114,6 +116,9 @@ func updateAlertRule(c *gin.Context) (any, error) {
 
 	if !r.HasPermission(c) || r.HasDocker() && !dockerAlertAdmin(c) {
 		return nil, singleton.Localizer.ErrorT("permission denied")
+	}
+	if !compatibleRuleEdit(&r, arf, rev) {
+		return nil, errDockerRuleConflict
 	}
 	// Trigger tasks deleted since they were stored stay accepted.
 	storedTriggerTasks := slices.Concat(r.FailTriggerTasks, r.RecoverTriggerTasks)
@@ -158,11 +163,12 @@ func updateAlertRule(c *gin.Context) (any, error) {
 func batchDeleteAlertRule(c *gin.Context) (any, error) {
 	alertRuleWriteMu.Lock()
 	defer alertRuleWriteMu.Unlock()
-	var ar []uint64
-	if err := c.ShouldBindJSON(&ar); err != nil {
+	var selection ruleSelection
+	if err := selection.bind(c); err != nil {
 		return nil, err
 	}
 
+	ar := selection.IDs
 	var ars []model.AlertRule
 	if err := singleton.DB.Where("id in (?)", ar).Find(&ars).Error; err != nil {
 		return nil, err
@@ -174,6 +180,9 @@ func batchDeleteAlertRule(c *gin.Context) (any, error) {
 		}
 	}
 
+	if err := selection.validate(ars); err != nil {
+		return nil, err
+	}
 	// Only the caller's rows: see deletableRowIDs.
 	var deleted []uint64
 	err := singleton.DB.Transaction(func(tx *gorm.DB) error {
