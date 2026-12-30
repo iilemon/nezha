@@ -87,9 +87,9 @@ func readDockerInventory(c *gin.Context, tab bool) (*model.DockerInventory, erro
 func registerDocker(auth, optionalAuth *gin.RouterGroup, patForbidden gin.HandlerFunc) {
 	auth.POST("/server/:id/containers/control", patForbidden, commonHandler(controlDocker))
 	auth.PATCH("/docker/visibility", patForbidden, commonHandler(setDockerVisibility))
-	optionalAuth.GET("/server/:id/containers/tab", patForbidden, commonHandler(getUserContainers))
-	auth.GET("/docker/containers", patForbidden, commonHandler(dockerFleet))
-	auth.GET("/server/:id/containers", patForbidden, commonHandler(getDockerInventory))
+	optionalAuth.GET("/server/:id/containers/tab", patForbidden, dockerRead(getUserContainers))
+	auth.GET("/docker/containers", patForbidden, dockerRead(dockerFleet))
+	auth.GET("/server/:id/containers", patForbidden, dockerRead(getDockerInventory))
 }
 
 func dockerAlertAdmin(c *gin.Context) bool {

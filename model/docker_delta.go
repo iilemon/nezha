@@ -1,7 +1,6 @@
 package model
 
 import (
-	"encoding/json"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -145,7 +144,7 @@ func (s *dockerSnapshot) receive(r *pb.TaskResult, now time.Time) {
 	consecutive := r.Id == s.seq+1 && !s.desynced
 	s.desynced = true
 	var p dockerPatch
-	if !r.Successful || len(r.Data) > 512<<10 || len(r.Data) < 2 || r.Data[0] != '{' || json.Unmarshal([]byte(r.Data), &p) != nil {
+	if !r.Successful || len(r.Data) > 512<<10 || len(r.Data) < 2 || r.Data[0] != '{' || !p.decode([]byte(r.Data), s.shortKeys) {
 		return
 	}
 	if p.Full == nil && (!consecutive || (p.Edit == nil && p.Upsert == nil && p.Remove == nil && r.Data != "{}")) {

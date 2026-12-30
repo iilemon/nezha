@@ -61,6 +61,7 @@ type dockerSnapshot struct {
 	DockerInventory
 	owner       uint64
 	lastAttempt time.Time
+	shortKeys   bool
 	delta       bool
 	seq         uint64
 	desynced    bool
@@ -69,9 +70,9 @@ type dockerSnapshot struct {
 	lastRequest time.Time
 }
 
-func (s *Server) EnableDockerStream(stream pb.NezhaService_RequestTaskServer, delta bool, manage ...bool) {
+func (s *Server) EnableDockerStream(stream pb.NezhaService_RequestTaskServer, delta bool, features ...bool) {
 	if h := s.taskStream.Load(); h != nil && h.s == stream {
-		h.docker.Store(&dockerSnapshot{DockerInventory: DockerInventory{Status: "pending", Manage: delta && len(manage) == 1 && manage[0]}, owner: s.GetUserID(), delta: delta, lastAttempt: time.Now()})
+		h.docker.Store(&dockerSnapshot{DockerInventory: DockerInventory{Status: "pending", Manage: delta && len(features) > 0 && features[0]}, owner: s.GetUserID(), delta: delta, shortKeys: delta && len(features) == 2 && features[1], lastAttempt: time.Now()})
 	}
 }
 

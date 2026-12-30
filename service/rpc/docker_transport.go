@@ -26,12 +26,19 @@ func dockerRequested(ctx context.Context) bool {
 	return len(values) == 1 && values[0] == "1" && singleton.Conf != nil
 }
 
+func dockerKeysRequested(ctx context.Context) bool {
+	keys := metadata.ValueFromIncomingContext(ctx, "nezha-docker-keys")
+	return len(keys) == 1 && keys[0] == "1"
+}
 func offerDocker(c context.Context) {
 	if dockerRequested(c) {
 		// Header delivery is optional. Old peers continue ordinary monitoring.
 		md := metadata.Pairs(dockerCapability, "1")
 		if dockerDeltaRequested(c) {
 			md.Set(dockerDeltaCapability, "2")
+			if dockerKeysRequested(c) {
+				md.Set("nezha-docker-keys", "1")
+			}
 			md.Set("nezha-docker-compact", "1")
 			md.Set("nezha-docker-network", "1")
 			md.Set("nezha-docker-alerts", "1")
@@ -57,7 +64,7 @@ func bindDocker(server *model.Server, stream pb.NezhaService_RequestTaskServer) 
 	}
 	delta := dockerDeltaRequested(ctx)
 	ops := metadata.ValueFromIncomingContext(ctx, "nezha-docker-control")
-	server.EnableDockerStream(stream, delta, len(ops) == 1 && ops[0] == "1")
+	server.EnableDockerStream(stream, delta, len(ops) == 1 && ops[0] == "1", dockerKeysRequested(ctx))
 	if delta {
 		return inventoryV2
 	}
