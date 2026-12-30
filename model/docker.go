@@ -28,6 +28,7 @@ type DockerChange struct {
 }
 
 type DockerInventory struct {
+	ServerTime int64                `json:"server_time,omitempty"`
 	Session    string               `json:"-"`
 	Base       string               `json:"base,omitempty"`
 	Edits      map[string][3]string `json:"edits,omitempty"`
@@ -62,10 +63,12 @@ func (s *Server) EnableDockerStream(stream pb.NezhaService_RequestTaskServer, de
 	}
 }
 
+// Bound byte lengths before matching. Counted repetitions expand into large
+// regexp programs during initialization, even with discovery disabled.
 var (
-	dockerID    = regexp.MustCompile("^[a-f0-9]{64}$")
-	dockerName  = regexp.MustCompile("^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,254}$")
-	dockerImage = regexp.MustCompile("^[a-zA-Z0-9_./:@+\\[\\]-]{1,512}$")
+	dockerID    = regexp.MustCompile("^[a-f0-9]+$")
+	dockerName  = regexp.MustCompile("^[a-zA-Z0-9][a-zA-Z0-9_.-]*$")
+	dockerImage = regexp.MustCompile("^[a-zA-Z0-9_./:@+\\[\\]-]+$")
 	dockerState = regexp.MustCompile("^(created|restarting|running|removing|paused|exited|dead)$")
 )
 
@@ -128,7 +131,7 @@ func validateRows(rows []DockerContainer) []DockerContainer {
 		if r.State != "running" || r.Started < rows[i].Created || r.Started > 253402300799 {
 			rows[i].Started = 0
 		}
-		if !dockerID.MatchString(r.ID) || !dockerName.MatchString(r.Name) || !dockerImage.MatchString(r.Image) || !dockerState.MatchString(r.State) || ids[r.ID] || names[r.Name] {
+		if len(r.ID) != 64 || len(r.Name) > 255 || len(r.Image) > 512 || !dockerID.MatchString(r.ID) || !dockerName.MatchString(r.Name) || !dockerImage.MatchString(r.Image) || !dockerState.MatchString(r.State) || ids[r.ID] || names[r.Name] {
 			return nil
 		}
 		switch r.Health {

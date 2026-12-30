@@ -4,6 +4,7 @@ import (
 	"net/http/httptest"
 	"strconv"
 	"testing"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/nezhahq/nezha/model"
@@ -56,4 +57,37 @@ func TestDockerUserProjection(t *testing.T) {
 	v.Status = "error"
 	v.UpdatedAt = 0
 	require.Equal(t, "unavailable", userSnapshot(v, true, "").Status)
+}
+
+func TestDockerUserPageIsolation(t *testing.T) {
+	now := time.Unix(100, 0)
+	p := pageCache{items: map[pageKey]pageBase{}}
+	k := pageKey{1, 1, 7, false}
+	v := model.DockerInventory{Status: "ready", Session: "a", Version: "1", Changes: []model.DockerChange{{Name: "private"}}, Containers: []model.DockerContainer{{ID: "a", Name: "a", Image: "app"}, {ID: "b", Name: "b", Image: "app"}}}
+	p.sync(k, &v, "", now)
+	v.Containers[1].Image = "app"
+	get := func(base string) *model.DockerInventory { return p.userPage(k, v, false, true, base, now) }
+	require.Empty(t, p.userPage(k, v, true, true, "1", now).Version)
+	require.Len(t, p.items, 1)
+	full := get("1")
+	require.Equal(t, "^0", full.Containers[1].Image)
+	require.Nil(t, full.Changes)
+	require.Equal(t, now.Unix(), full.ServerTime)
+	require.True(t, get("1").Unchanged)
+	v.Version = "2"
+	v.Containers[0].Name = "renamed"
+	v.Containers = v.Containers[:1]
+	delta := get("1")
+	require.Equal(t, "1", delta.Base)
+	require.Equal(t, []string{"b"}, delta.Removed)
+	require.Equal(t, "renamed", delta.Edits["a"][0])
+	require.Empty(t, delta.Changes)
+	require.Empty(t, get("lost").Base)
+	require.Empty(t, p.userPage(k, v, false, false, "1", now).Base)
+	v.Status = "error"
+	require.Nil(t, get("2").Containers)
+	v.Status = "ready"
+	v.Version = "3"
+	v.Session = "b"
+	require.Empty(t, get("2").Base)
 }

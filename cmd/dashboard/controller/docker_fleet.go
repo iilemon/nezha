@@ -86,17 +86,8 @@ func dockerFleet(c *gin.Context) (*fleetPage, error) {
 			break
 		}
 		v := s.DockerInventory(now)
-		if v.Status == "ready" {
-
-			if v.Version != "" {
-				if versions[id] == v.Version {
-					v.Containers = nil
-					v.Changes = nil
-					v.Unchanged = true
-				} else {
-					pages.sync(pageKey{caller.ID, s.GetUserID(), id}, &v, versions[id], now)
-				}
-			}
+		if v.Status == "ready" && v.Version != "" {
+			pages.sync(pageKey{caller.ID, s.GetUserID(), id, false}, &v, versions[id], now)
 		} else {
 			// The fleet counts live observations only. Never retain stale rows in a browser.
 			v = model.DockerInventory{Status: v.Status, UpdatedAt: v.UpdatedAt}

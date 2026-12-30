@@ -26,7 +26,7 @@ func readDockerInventory(c *gin.Context, tab bool) (*model.DockerInventory, erro
 	id, err := strconv.ParseUint(c.Param("id"), 10, 64)
 	user, _ := c.Get(model.CtxKeyAuthorizedUser)
 	caller, _ := user.(*model.User)
-	if err != nil || id == 0 || caller == nil || caller.ID == 0 {
+	if err != nil || id == 0 || caller == nil || caller.ID == 0 || APITokenFromContext(c) != nil {
 		return nil, singleton.Localizer.ErrorT("permission denied")
 	}
 	release, s, err := singleton.BeginServerControl(id, caller.ID, caller.Role.IsAdmin())
@@ -37,19 +37,24 @@ func readDockerInventory(c *gin.Context, tab bool) (*model.DockerInventory, erro
 	if !s.HasPermission(c) || !patAllowsServer(c, id) {
 		return nil, singleton.Localizer.ErrorT("permission denied")
 	}
-	if tab && (APITokenFromContext(c) != nil || c.GetHeader("X-Nezha-User") != strconv.FormatUint(caller.ID, 10)) {
+	if tab && c.GetHeader("X-Nezha-User") != strconv.FormatUint(caller.ID, 10) {
 		return nil, singleton.Localizer.ErrorT("permission denied")
 	}
 	if !singleton.Conf.EnableDockerDiscovery || (tab && !singleton.Conf.EnableDockerUserTab) {
 		return &model.DockerInventory{Status: "disabled"}, nil
 	}
-	view := s.DockerInventory(time.Now())
+	now := time.Now()
+	view := s.DockerInventory(now)
+	key := pageKey{caller.ID, s.GetUserID(), id, tab}
 	if tab {
-		return userSnapshot(view, c.Query("probe") == "1", c.Query("version")), nil
+		return pages.userPage(key, view, c.Query("probe") == "1", c.Query("patch") == "1", c.Query("version"), now), nil
 	}
 
-	if c.Query("patch") == "1" && view.Status == "ready" && view.Version != "" {
-		pages.sync(pageKey{caller.ID, s.GetUserID(), id}, &view, c.Query("version"), time.Now())
+	if view.Status != "ready" {
+		return &model.DockerInventory{Status: view.Status, UpdatedAt: view.UpdatedAt, Polling: view.Polling}, nil
+	}
+	if c.Query("patch") == "1" && view.Version != "" {
+		pages.sync(key, &view, c.Query("version"), now)
 	} else if view.Version != "" && view.Version == c.Query("version") {
 		view.Containers, view.Changes, view.Unchanged = nil, nil, true
 	}

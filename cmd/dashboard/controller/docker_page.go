@@ -8,7 +8,10 @@ import (
 	"time"
 )
 
-type pageKey struct{ caller, owner, node uint64 }
+type pageKey struct {
+	caller, owner, node uint64
+	tab                 bool
+}
 type pageBase struct {
 	view model.DockerInventory
 	at   time.Time
@@ -24,6 +27,10 @@ var pages = pageCache{items: map[pageKey]pageBase{}}
 // Keep only the last page per authorized reader, sharing immutable strings.
 // No per-stream history grows with event volume. Cache misses always send full.
 func (p *pageCache) sync(k pageKey, v *model.DockerInventory, base string, now time.Time) {
+	if len(v.Containers) > 512 {
+		*v = model.DockerInventory{Status: "error"}
+		return
+	}
 	p.mu.Lock()
 	old, ok := p.items[k]
 	if ok {

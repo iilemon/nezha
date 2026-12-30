@@ -24,10 +24,11 @@ type dockerEdit struct {
 	Health string `json:"h"`
 }
 type dockerPatch struct {
-	Edit   map[string]dockerEdit `json:"edit"`
-	Full   []DockerContainer     `json:"full"`
-	Upsert []DockerContainer     `json:"upsert"`
-	Remove []string              `json:"remove"`
+	Sampled int64                 `json:"sampled"`
+	Edit    map[string]dockerEdit `json:"edit"`
+	Full    []DockerContainer     `json:"full"`
+	Upsert  []DockerContainer     `json:"upsert"`
+	Remove  []string              `json:"remove"`
 }
 
 func expandImages(rows []DockerContainer) bool {
@@ -150,6 +151,12 @@ func (s *dockerSnapshot) receive(r *pb.TaskResult, now time.Time) {
 	rows := p.apply(s.Containers)
 	if rows == nil {
 		return
+	}
+	// Bound agent clock error. Older senders do not attest their clock.
+	for i, r := range rows {
+		if p.Sampled < now.Unix()-10 || p.Sampled > now.Unix()+10 || r.Started > p.Sampled || r.Started > now.Unix() {
+			rows[i].Started = 0
+		}
 	}
 	s.seq = r.Id
 	s.desynced = false

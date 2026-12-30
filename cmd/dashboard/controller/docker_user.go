@@ -1,6 +1,8 @@
 package controller
 
 import (
+	"time"
+
 	"github.com/gin-gonic/gin"
 	"github.com/nezhahq/nezha/model"
 )
@@ -19,6 +21,7 @@ func userSnapshot(v model.DockerInventory, probe bool, version string) *model.Do
 	if probe || out.Status != "ready" {
 		return out
 	}
+	out.Session = v.Session
 	out.UpdatedAt = v.UpdatedAt
 	out.Version = v.Version
 	if version != "" && version == v.Version {
@@ -29,5 +32,18 @@ func userSnapshot(v model.DockerInventory, probe bool, version string) *model.Do
 	for i, r := range v.Containers {
 		out.Containers[i] = model.DockerContainer{ID: r.ID, Name: r.Name, Image: r.Image, State: r.State, Health: r.Health, Created: r.Created, Started: r.Started}
 	}
+	return out
+}
+
+// Project first, then delta-encode in a separate namespace. Never cache a
+// probe or reuse the administrator's history in the user tab.
+func (p *pageCache) userPage(k pageKey, v model.DockerInventory, probe, patch bool, base string, now time.Time) *model.DockerInventory {
+	if !patch || probe || v.Status != "ready" || v.Version == "" {
+		return userSnapshot(v, probe, base)
+	}
+	k.tab = true
+	out := userSnapshot(v, false, "")
+	out.ServerTime = now.Unix()
+	p.sync(k, out, base, now)
 	return out
 }

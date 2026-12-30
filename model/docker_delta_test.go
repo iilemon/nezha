@@ -76,3 +76,17 @@ func TestDockerDeltaAndKeepalive(t *testing.T) {
 	require.False(t, send(13, full))
 	require.Nil(t, view().Containers)
 }
+
+func TestDockerUntrustedClock(t *testing.T) {
+	for _, v := range []struct {
+		stamp string
+		want  int64
+	}{{"0", 0}, {"50", 0}, {"500", 0}, {"100", 90}} {
+		var snap dockerSnapshot
+		data := `{"sampled":` + v.stamp + `,"full":[{"id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","name":"app","image":"repo","state":"running","started":90}]}`
+		snap.receive(&pb.TaskResult{Id: 1, Successful: true, Data: data}, time.Unix(100, 0))
+		if len(snap.Containers) != 1 || snap.Containers[0].Started != v.want {
+			t.Fatal(v, snap)
+		}
+	}
+}

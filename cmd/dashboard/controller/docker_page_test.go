@@ -10,7 +10,7 @@ import (
 func TestDockerPages(t *testing.T) {
 	p := pageCache{items: map[pageKey]pageBase{}}
 	now := time.Unix(120, 0)
-	a := pageKey{1, 1, 7}
+	a := pageKey{1, 1, 7, false}
 	row := model.DockerContainer{ID: "a", Image: "web", Name: "a", State: "running"}
 	b := row
 	b.ID = "b"
@@ -36,7 +36,7 @@ func TestDockerPages(t *testing.T) {
 	require.Equal(t, "app:v2", v.Containers[0].Image)
 	row.ID = "c"
 	require.Len(t, next(a, "3", "s", "4", b, row).Containers, 1)
-	for _, k := range []pageKey{{2, 1, 7}, {1, 2, 7}, {1, 1, 8}} {
+	for _, k := range []pageKey{{2, 1, 7, false}, {1, 2, 7, false}, {1, 1, 8, false}} {
 		require.Empty(t, next(k, "4", "s", "5", row).Base)
 	}
 	require.Empty(t, next(a, "4", "new", "6", row).Base)
@@ -44,7 +44,7 @@ func TestDockerPages(t *testing.T) {
 	now = now.Add(time.Minute)
 	require.Empty(t, next(a, "7", "new", "8", row).Base)
 	for n := range 100 {
-		next(pageKey{1, 1, uint64(n)}, "", "s", "1", make([]model.DockerContainer, 100)...)
+		next(pageKey{1, 1, uint64(n), false}, "", "s", "1", make([]model.DockerContainer, 100)...)
 	}
 	require.LessOrEqual(t, len(p.items), 64)
 	require.LessOrEqual(t, p.rows, 4096)
