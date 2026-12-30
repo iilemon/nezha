@@ -1,0 +1,293 @@
+package singleton
+
+import (
+	"context"
+	"fmt"
+	"github.com/nezhahq/nezha/model"
+	"slices"
+	"strconv"
+	"strings"
+	"sync/atomic"
+	"time"
+)
+
+type dockerWatchKey struct {
+	rule *model.AlertRule
+	name string
+}
+type dockerWatch struct {
+	id, session                  string
+	since, last, coverage, retry time.Time
+	backoff                      time.Duration
+	active                       bool
+	incident                     uint64
+	cancel                       context.CancelFunc
+	result                       chan bool
+	sending                      bool
+}
+type dockerMonitor struct {
+	watches map[dockerWatchKey]*dockerWatch
+	slots   chan struct{}
+	serial  uint64
+}
+
+var dockerBusy, dockerWatching atomic.Bool
+var dockerAlerts dockerMonitor
+
+// Share the native cadence. No worker or queue when there are no rules.
+// Take only immutable rule references, never hold host locks across scans or HTTP.
+func scheduleDockerAlerts() {
+	if Conf == nil || !Conf.EnableDockerDiscovery || !dockerBusy.CompareAndSwap(false, true) {
+		return
+	}
+	var rules []*model.AlertRule
+	AlertsLock.RLock()
+	for _, r := range Alerts {
+		if r != nil && r.Enabled() && r.DockerTarget() != 0 {
+			rules = append(rules, r)
+		}
+	}
+	AlertsLock.RUnlock()
+	if len(rules) == 0 && !dockerWatching.Load() {
+		dockerBusy.Store(false)
+		return
+	}
+	go func() {
+		defer dockerBusy.Store(false)
+		dockerAlerts.tick(rules, time.Now())
+		dockerWatching.Store(len(dockerAlerts.watches) > 0)
+	}()
+}
+
+func dockerObservation(s *model.Server, now time.Time) model.DockerInventory {
+	rt := s.RuntimeSnapshot()
+	age := now.Sub(rt.LastActive)
+	if !rt.Reporting || rt.State == nil || age < 0 || age > model.AlertSampleMaxAge {
+		return model.DockerInventory{}
+	}
+	return s.DockerInventory(now)
+}
+
+func (m *dockerMonitor) tick(rules []*model.AlertRule, now time.Time) {
+	if m.watches == nil {
+		m.watches = make(map[dockerWatchKey]*dockerWatch)
+		m.slots = make(chan struct{}, 4)
+	}
+	byRule := make(map[*model.AlertRule]map[string]*dockerWatch)
+	for k, w := range m.watches {
+		if byRule[k.rule] == nil {
+			byRule[k.rule] = map[string]*dockerWatch{}
+		}
+		byRule[k.rule][k.name] = w
+	}
+	for _, a := range rules {
+		sid := a.DockerTarget()
+		server, ok := ServerShared.Get(sid)
+		if !ok || server == nil || !userIsAdmin(a.UserID) {
+			continue
+		}
+		v := dockerObservation(server, now)
+		p := a.Rules[0].Docker
+		pending := byRule[a]
+		visit := func(name string, r model.DockerContainer) {
+			k := dockerWatchKey{a, name}
+			w := m.watches[k]
+			if w == nil {
+				if len(m.watches) >= 4096 {
+					return
+				}
+				w = &dockerWatch{}
+				m.watches[k] = w
+			}
+			delete(pending, name)
+			known, bad := w.observe(a.Rules[0], v, r, now)
+			m.transition(k, w, server, known, bad, now)
+		}
+		if p.Kind == "engine" {
+			visit("", model.DockerContainer{})
+			continue
+		}
+		if v.Status == "ready" {
+			for _, r := range v.Containers {
+				if (p.Name == "" || p.Name == r.Name) && (p.Image == "" || p.Image == r.Image) {
+					visit(r.Name, r)
+				}
+			}
+		}
+		for name, w := range pending {
+			if v.Status == "ready" && p.Kind != "missing" && !w.active && w.cancel == nil {
+				continue
+			}
+			visit(name, model.DockerContainer{})
+		}
+	}
+	for k, w := range m.watches {
+		if w.last != now {
+			if w.cancel != nil {
+				w.cancel()
+			}
+			delete(m.watches, k)
+		}
+	}
+}
+
+// Unknown resets continuity without resolving an incident. Disappearance is
+// measured only after a positive match, and only against complete inventories.
+func (w *dockerWatch) observe(rule *model.Rule, v model.DockerInventory, r model.DockerContainer, now time.Time) (bool, bool) {
+	p := rule.Docker
+	ready := v.Status == "ready"
+	gap := w.session != v.Session || now.Before(w.last) || now.Sub(w.last) > 2*model.AlertSampleInterval
+	w.last, w.session = now, v.Session
+	if r.ID != "" && w.id != r.ID {
+		gap = true
+		w.id = r.ID
+	}
+	if gap {
+		w.since = time.Time{}
+		w.coverage = time.Time{}
+	}
+	known, bad := false, false
+	if p.Kind == "engine" {
+		bad = v.Status == "error" && v.EngineDown
+		known = ready || bad
+	} else if ready {
+		running := r.State == "running"
+		switch p.Kind {
+		case "missing":
+			known = w.id != ""
+			bad = r.ID == ""
+		case "stopped":
+			bad = r.Crash && (r.State == "dead" || r.State == "exited")
+			known = running || bad
+		case "unhealthy":
+			known = running && (r.Health == "healthy" || r.Health == "unhealthy")
+			bad = r.Health == "unhealthy"
+		case "restart":
+			if !v.Polling && (running || r.State == "restarting" || r.State == "exited") {
+				if w.coverage.IsZero() {
+					w.coverage = now
+				}
+				count, ok := restartCount(r.Restarts, now.Unix(), int64(rule.Duration))
+				if ok {
+					bad = count >= p.Count
+					known = bad || running && now.Sub(w.coverage) >= time.Duration(rule.Duration)*time.Second
+				} else {
+					w.coverage = time.Time{}
+				}
+			} else {
+				w.coverage = time.Time{}
+			}
+		}
+	} else {
+		w.coverage = time.Time{}
+	}
+	if !known || !bad {
+		w.since = time.Time{}
+		return known, false
+	}
+	if w.since.IsZero() {
+		w.since = now
+	}
+	return p.Kind == "restart" || now.Sub(w.since) >= time.Duration(rule.Duration)*time.Second, true
+}
+
+func restartCount(raw string, now, window int64) (int, bool) {
+	times := strings.Fields(raw)
+	if len(times) > 16 {
+		return 0, false
+	}
+	count := 0
+	for _, x := range times {
+		t, err := strconv.ParseInt(x, 10, 64)
+		if err != nil || t <= 0 || t > now+10 {
+			return 0, false
+		}
+		if t > now-window {
+			count++
+		}
+	}
+	return count, true
+}
+
+type dockerGuard struct{}
+
+func dockerDeliveryAllowed(ctx context.Context) bool {
+	guard, _ := ctx.Value(dockerGuard{}).(func() bool)
+	return guard == nil || guard()
+}
+
+func (m *dockerMonitor) transition(k dockerWatchKey, w *dockerWatch, server *model.Server, known, bad bool, now time.Time) {
+	if w.cancel != nil {
+		select {
+		case ok := <-w.result:
+			w.cancel()
+			w.cancel = nil
+			if ok {
+				w.active = w.sending
+				w.backoff = 0
+				w.retry = time.Time{}
+				if !w.active {
+					w.incident = 0
+				}
+			} else {
+				w.backoff = notificationRetryDelay(w.backoff)
+				w.retry = now.Add(w.backoff)
+			}
+		default:
+			if !known || bad != w.sending {
+				w.cancel()
+			}
+			return
+		}
+	}
+	if known && bad == w.active {
+		w.retry = time.Time{}
+		w.backoff = 0
+		if !bad {
+			w.incident = 0
+		}
+	}
+	if !known || bad == w.active || now.Before(w.retry) {
+		return
+	}
+	select {
+	case m.slots <- struct{}{}:
+	default:
+		return
+	}
+	if w.incident == 0 {
+		m.serial++
+		w.incident = m.serial
+	}
+	a := k.rule
+	phase := "ALERT"
+	if !bad {
+		phase = "RECOVERED"
+	}
+	target := ""
+	if len(w.id) >= 12 {
+		target = " container " + w.id[:12]
+	}
+	message := fmt.Sprintf("[Docker %s] %s · rule #%d · server #%d%s", phase, a.Rules[0].Docker.Kind, a.ID, server.ID, target)
+	label := fmt.Sprintf("docker-%d-%d-%d-%t", a.ID, server.ID, w.incident, bad)
+	owner := server.GetUserID()
+	guard := func() bool {
+		if !Conf.EnableDockerDiscovery || !userIsAdmin(a.UserID) {
+			return false
+		}
+		current, ok := ServerShared.Get(server.ID)
+		if !ok || current == nil || current.GetUserID() != owner {
+			return false
+		}
+		AlertsLock.RLock()
+		defer AlertsLock.RUnlock()
+		return slices.Contains(Alerts, a) && a.Enabled()
+	}
+	ctx, cancel := context.WithTimeout(context.WithValue(context.Background(), dockerGuard{}, guard), 30*time.Second)
+	result := make(chan bool, 1)
+	w.sending, w.cancel, w.result = bad, cancel, result
+	go func() {
+		defer func() { <-m.slots }()
+		result <- guard() && NotificationShared.sendNotification(ctx, a.NotificationGroupID, message, label)
+	}()
+}

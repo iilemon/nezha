@@ -134,9 +134,11 @@ func (s *Server) ReceiveDocker(stream pb.NezhaService_RequestTaskServer, r *pb.T
 
 func (s *dockerSnapshot) receive(r *pb.TaskResult, now time.Time) {
 	s.Status = "error"
+	s.EngineDown = false
 	s.scanLate = false
 	if !r.Successful && r.Id == s.seq+1 && !s.desynced {
 		s.seq = r.Id
+		s.EngineDown = r.Data == "engine"
 		return
 	}
 	consecutive := r.Id == s.seq+1 && !s.desynced
@@ -156,6 +158,8 @@ func (s *dockerSnapshot) receive(r *pb.TaskResult, now time.Time) {
 	for i, r := range rows {
 		if p.Sampled < now.Unix()-10 || p.Sampled > now.Unix()+10 || r.Started > p.Sampled || r.Started > now.Unix() {
 			rows[i].Started = 0
+			rows[i].Crash = false
+			rows[i].Restarts = ""
 		}
 	}
 	s.seq = r.Id
@@ -184,6 +188,7 @@ func (s *dockerSnapshot) heartbeat(text string, now time.Time) bool {
 	s.scanLate = age > 360
 	if seq > s.seq || s.desynced {
 		s.Status = "error"
+		s.EngineDown = false
 		s.desynced = true
 	} else if !s.scanLate && s.Status == "ready" {
 		checked := now.Unix() - int64(age)

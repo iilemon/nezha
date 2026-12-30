@@ -69,3 +69,9 @@ func registerDocker(auth *gin.RouterGroup, patForbidden gin.HandlerFunc) {
 	auth.GET("/docker/containers", patForbidden, commonHandler(dockerFleet))
 	auth.GET("/server/:id/containers", patForbidden, commonHandler(getDockerInventory))
 }
+
+func dockerAlertAdmin(c *gin.Context) bool {
+	v, _ := c.Get(model.CtxKeyAuthorizedUser)
+	u, _ := v.(*model.User)
+	return u != nil && u.ID != 0 && u.Role.IsAdmin() && APITokenFromContext(c) == nil && singleton.Conf != nil && singleton.Conf.EnableDockerDiscovery
+}

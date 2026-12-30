@@ -24,7 +24,8 @@ import (
 // @Success 200 {object} model.CommonResponse[[]model.AlertRule]
 // @Router /alert-rule [get]
 func listAlertRule(c *gin.Context) ([]*model.AlertRule, error) {
-	return singleton.CopyAlertRules(), nil
+	rows := singleton.CopyAlertRules()
+	return slices.DeleteFunc(rows, func(a *model.AlertRule) bool { return a.HasDocker() && !dockerAlertAdmin(c) }), nil
 }
 
 // alertRuleWriteMu serializes alert rule writes with server deletion cleanup.
@@ -111,7 +112,7 @@ func updateAlertRule(c *gin.Context) (any, error) {
 		return nil, missingResourceError(c, singleton.Localizer.ErrorT("alert id %d does not exist", id))
 	}
 
-	if !r.HasPermission(c) {
+	if !r.HasPermission(c) || r.HasDocker() && !dockerAlertAdmin(c) {
 		return nil, singleton.Localizer.ErrorT("permission denied")
 	}
 	// Trigger tasks deleted since they were stored stay accepted.
@@ -168,7 +169,7 @@ func batchDeleteAlertRule(c *gin.Context) (any, error) {
 	}
 
 	for _, a := range ars {
-		if !a.HasPermission(c) {
+		if !a.HasPermission(c) || a.HasDocker() && !dockerAlertAdmin(c) {
 			return nil, singleton.Localizer.ErrorT("permission denied")
 		}
 	}
@@ -193,6 +194,18 @@ func batchDeleteAlertRule(c *gin.Context) (any, error) {
 func validateRule(c *gin.Context, r *model.AlertRule) error {
 	if !r.HasPermission(c) {
 		return singleton.Localizer.ErrorT("permission denied")
+	}
+	if r.HasDocker() {
+		if !dockerAlertAdmin(c) || r.DockerTarget() == 0 {
+			return singleton.Localizer.ErrorT("permission denied")
+		}
+		if err := normalizeAlertRuleReferences(c, r); err != nil {
+			return err
+		}
+		if r.DockerTarget() == 0 {
+			return singleton.Localizer.ErrorT("permission denied")
+		}
+		return assertOwnsNotificationGroup(c, r.NotificationGroupID)
 	}
 	// 规范化必须先于 trigger task 权限校验（GHSA-8fgr-wx8p-v6q7）。
 	if err := normalizeAlertRuleReferences(c, r); err != nil {

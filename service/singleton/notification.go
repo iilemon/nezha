@@ -200,12 +200,7 @@ func (c *NotificationClass) sendNotificationAsync(groupID uint64, desc, muteLabe
 				c.asyncRetryAfter = make(map[string]time.Time)
 				c.asyncRetryDelay = make(map[string]time.Duration)
 			}
-			delay := c.asyncRetryDelay[key]
-			if delay == 0 {
-				delay = 30 * time.Second
-			} else {
-				delay = min(delay*2, 15*time.Minute)
-			}
+			delay := notificationRetryDelay(c.asyncRetryDelay[key])
 			c.asyncRetryDelay[key] = delay
 			c.asyncRetryAfter[key] = time.Now().Add(delay)
 			c.pruneAsyncBackoffLocked()
@@ -213,6 +208,13 @@ func (c *NotificationClass) sendNotificationAsync(groupID uint64, desc, muteLabe
 		delete(c.asyncInFlight, key)
 		c.deliveryMu.Unlock()
 	}()
+}
+
+func notificationRetryDelay(previous time.Duration) time.Duration {
+	if previous == 0 {
+		return 30 * time.Second
+	}
+	return min(previous*2, 15*time.Minute)
 }
 
 const maxAsyncBackoffKeys = 4096
@@ -534,7 +536,7 @@ func (c *NotificationClass) sendRecipient(ctx context.Context, notificationGroup
 	}
 	unlock := c.lockDeliveryKey(cacheKey)
 	defer unlock()
-	if ctx.Err() != nil {
+	if !dockerDeliveryAllowed(ctx) || ctx.Err() != nil {
 		return false // canceled while waiting for the key, or before this recipient
 	}
 	// The deliveries to earlier recipients and the wait for the delivery key can

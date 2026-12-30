@@ -12,6 +12,8 @@ import (
 )
 
 type DockerContainer struct {
+	Crash     bool        `json:"-"`
+	Restarts  string      `json:"-"`
 	Mode      string      `json:"network_mode,omitempty"`
 	Ports     DockerPorts `json:"ports,omitempty"`
 	Network   string      `json:"network,omitempty"`
@@ -33,6 +35,7 @@ type DockerChange struct {
 }
 
 type DockerInventory struct {
+	EngineDown bool                 `json:"-"`
 	ServerTime int64                `json:"server_time,omitempty"`
 	Session    string               `json:"-"`
 	Base       string               `json:"base,omitempty"`

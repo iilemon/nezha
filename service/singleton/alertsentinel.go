@@ -266,6 +266,9 @@ func AlertSentinelStart() {
 		alertsStore[alert.ID] = make(map[uint64][]model.TimedAlertPoint)
 		alertsPrevState[alert.ID] = make(map[uint64]uint8)
 		alertsLastMetricSeq[alert.ID] = make(map[uint64]uint64)
+		if alert.DockerTarget() != 0 {
+			continue
+		}
 		if !alert.IsSafeToEvaluate() {
 			log.Printf("NEZHA>> Skipping invalid alert rule %d loaded from database", alert.ID)
 			continue
@@ -280,6 +283,7 @@ func AlertSentinelStart() {
 	ticker := time.Tick(3 * time.Second) // 3秒钟检查一次
 	for startedAt := range ticker {
 		checkStatus()
+		scheduleDockerAlerts()
 		checkCount++
 		if lastPrint.Before(startedAt.Add(-1 * time.Hour)) {
 			if Conf.Debug {
