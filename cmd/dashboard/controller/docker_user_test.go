@@ -69,6 +69,9 @@ func TestDockerUserPageIsolation(t *testing.T) {
 	get := func(base string) *model.DockerInventory { return p.userPage(k, v, false, true, base, now) }
 	require.Empty(t, p.userPage(k, v, true, true, "1", now).Version)
 	require.Len(t, p.items, 1)
+	require.Zero(t, p.userPage(k, v, true, false, "", now).ServerTime)
+	require.Zero(t, publicSnapshot(v, false).ServerTime)
+	require.Equal(t, now.Unix(), p.userPage(k, v, false, false, "", now).ServerTime)
 	full := get("1")
 	require.Equal(t, "^0", full.Containers[1].Image)
 	require.Nil(t, full.Changes)

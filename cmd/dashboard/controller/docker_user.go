@@ -40,7 +40,11 @@ func userSnapshot(v model.DockerInventory, probe bool, version string) *model.Do
 // probe or reuse the administrator's history in the user tab.
 func (p *pageCache) userPage(k pageKey, v model.DockerInventory, probe, patch bool, base string, now time.Time) *model.DockerInventory {
 	if !patch || probe || v.Status != "ready" || v.Version == "" {
-		return userSnapshot(v, probe, base)
+		out := userSnapshot(v, probe, base)
+		if !probe && out.Status == "ready" {
+			out.ServerTime = now.Unix()
+		}
+		return out
 	}
 	k.tab = true
 	out := userSnapshot(v, false, "")

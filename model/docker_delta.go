@@ -159,10 +159,13 @@ func (s *dockerSnapshot) receive(r *pb.TaskResult, now time.Time) {
 	}
 	// Bound agent clock error. Older senders do not attest their clock.
 	for i, r := range rows {
-		if p.Sampled < now.Unix()-10 || p.Sampled > now.Unix()+10 || r.Started > p.Sampled || r.Started > now.Unix() {
+		if p.Sampled < now.Unix()-10 || p.Sampled > now.Unix()+10 {
 			rows[i].Started = 0
 			rows[i].Crash = false
 			rows[i].Restarts = ""
+		} else if r.Started > p.Sampled || r.Started > now.Unix() {
+			// A bad display timestamp says nothing about separate event evidence.
+			rows[i].Started = 0
 		}
 	}
 	s.seq = r.Id

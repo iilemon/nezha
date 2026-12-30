@@ -76,6 +76,7 @@ func readDockerInventory(c *gin.Context, tab bool) (*model.DockerInventory, erro
 		return &model.DockerInventory{Status: view.Status, UpdatedAt: view.UpdatedAt, Polling: view.Polling}, nil
 	}
 	view = adminProjection(view, caller.Role.IsAdmin())
+	view.ServerTime = now.Unix()
 	if c.Query("patch") == "1" && view.Version != "" {
 		pages.sync(key, &view, c.Query("version"), now)
 	} else if view.Version != "" && view.Version == c.Query("version") {

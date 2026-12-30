@@ -84,6 +84,7 @@ func dockerFleet(c *gin.Context) (*fleetPage, error) {
 		}
 		v := adminProjection(s.DockerInventory(now), caller.Role.IsAdmin())
 		if v.Status == "ready" && v.Version != "" {
+			v.ServerTime = now.Unix()
 			pages.sync(pageKey{caller.ID, s.GetUserID(), id, false}, &v, versions[id], now)
 		} else {
 			// The fleet counts live observations only. Never retain stale rows in a browser.
