@@ -17,7 +17,7 @@ func TestDockerPackedPatch(t *testing.T) {
 	require.Equal(t, a.Image, changed[1].Image)
 	require.Equal(t, "running", rows[0].State)
 	stamp := int64(99)
-	e.Edit[a.ID] = dockerEdit{Name: "renamed", State: "running", Started: &stamp}
+	e.Edit[a.ID] = dockerEdit{Name: a.Name, State: "running", Started: &stamp}
 	require.Equal(t, stamp, e.apply(rows)[0].Started)
 	require.Zero(t, rows[0].Started)
 	changed = e.apply(rows)
