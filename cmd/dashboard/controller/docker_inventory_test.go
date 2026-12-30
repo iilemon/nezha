@@ -9,7 +9,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/nezhahq/nezha/model"
-	"github.com/nezhahq/nezha/service/singleton"
 )
 
 func TestDockerInventoryPermissions(t *testing.T) {
@@ -30,8 +29,8 @@ func TestDockerInventoryPermissions(t *testing.T) {
 	bob := &model.User{Common: model.Common{ID: 200}, Role: model.RoleMember}
 	result, err := read("7", alice)
 	require.NoError(t, err)
-	require.Equal(t, "disabled", result.Status)
-	singleton.Conf.EnableDockerDiscovery = true
+	require.Equal(t, "offline", result.Status)
+
 	_, err = read("7", nil)
 	require.Error(t, err)
 	_, foreign := read("7", bob)

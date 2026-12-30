@@ -42,8 +42,8 @@ func TestDockerFleetScopeAndCursor(t *testing.T) {
 	}
 	r, err := read("", 7, false)
 	require.NoError(t, err)
-	require.True(t, r.Disabled)
-	singleton.Conf.EnableDockerDiscovery = true
+	require.False(t, r.Disabled)
+
 	_, err = read("", 0, false)
 	require.Error(t, err)
 	_, err = read("?after=-1", 7, false)

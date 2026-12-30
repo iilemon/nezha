@@ -12,6 +12,7 @@ import (
 )
 
 type DockerContainer struct {
+	Compose   bool        `json:"compose"`
 	Crash     bool        `json:"-"`
 	Restarts  string      `json:"-"`
 	Mode      string      `json:"network_mode,omitempty"`
@@ -35,6 +36,8 @@ type DockerChange struct {
 }
 
 type DockerInventory struct {
+	Manage     bool                 `json:"manage,omitempty"`
+	Summary    *[4]int              `json:"summary,omitempty"`
 	EventEpoch uint64               `json:"-"`
 	EngineDown bool                 `json:"-"`
 	ServerTime int64                `json:"server_time,omitempty"`
@@ -66,9 +69,9 @@ type dockerSnapshot struct {
 	lastRequest time.Time
 }
 
-func (s *Server) EnableDockerStream(stream pb.NezhaService_RequestTaskServer, delta bool) {
+func (s *Server) EnableDockerStream(stream pb.NezhaService_RequestTaskServer, delta bool, manage ...bool) {
 	if h := s.taskStream.Load(); h != nil && h.s == stream {
-		h.docker.Store(&dockerSnapshot{DockerInventory: DockerInventory{Status: "pending"}, owner: s.GetUserID(), delta: delta, lastAttempt: time.Now()})
+		h.docker.Store(&dockerSnapshot{DockerInventory: DockerInventory{Status: "pending", Manage: delta && len(manage) == 1 && manage[0]}, owner: s.GetUserID(), delta: delta, lastAttempt: time.Now()})
 	}
 }
 
@@ -223,4 +226,9 @@ func (s *Server) DockerInventory(now time.Time) DockerInventory {
 		result.Status = "stale"
 	}
 	return result
+}
+
+func (s *Server) CurrentDockerStream(stream pb.NezhaService_RequestTaskServer) bool {
+	h := s.taskStream.Load()
+	return h != nil && h.s == stream
 }

@@ -23,7 +23,7 @@ func dockerDeltaRequested(ctx context.Context) bool {
 
 func dockerRequested(ctx context.Context) bool {
 	values := metadata.ValueFromIncomingContext(ctx, dockerCapability)
-	return len(values) == 1 && values[0] == "1" && singleton.Conf != nil && singleton.Conf.EnableDockerDiscovery
+	return len(values) == 1 && values[0] == "1" && singleton.Conf != nil
 }
 
 func offerDocker(c context.Context) {
@@ -35,9 +35,8 @@ func offerDocker(c context.Context) {
 			md.Set("nezha-docker-compact", "1")
 			md.Set("nezha-docker-network", "1")
 			md.Set("nezha-docker-alerts", "1")
-			if singleton.Conf.EnableDockerUserTab {
-				md.Set("nezha-docker-signals", "1")
-			}
+			md.Set("nezha-docker-control", "1")
+			md.Set("nezha-docker-signals", "1")
 		}
 		_ = grpc.SetHeader(c, md)
 	}
@@ -57,7 +56,8 @@ func bindDocker(server *model.Server, stream pb.NezhaService_RequestTaskServer) 
 		return noDocker
 	}
 	delta := dockerDeltaRequested(ctx)
-	server.EnableDockerStream(stream, delta)
+	ops := metadata.ValueFromIncomingContext(ctx, "nezha-docker-control")
+	server.EnableDockerStream(stream, delta, len(ops) == 1 && ops[0] == "1")
 	if delta {
 		return inventoryV2
 	}
@@ -74,6 +74,10 @@ func (protocol dockerProtocol) observe(server *model.Server, stream pb.NezhaServ
 		}
 	case inventoryV2:
 		switch r.GetType() {
+		case singleton.DockerControlType:
+			if r.GetId() == 0 && server.CurrentDockerStream(stream) {
+				singleton.DockerResult(server, r.GetData())
+			}
 		case model.TaskTypeKeepalive, dockerReportV2:
 			if server.ReceiveDocker(stream, r, time.Now()) {
 				// A dropped request is retried on the next mismatched heartbeat.

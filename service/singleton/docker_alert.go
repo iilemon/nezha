@@ -38,7 +38,7 @@ var dockerAlerts dockerMonitor
 // Share the native cadence. No worker or queue when there are no rules.
 // Take only immutable rule references, never hold host locks across scans or HTTP.
 func scheduleDockerAlerts() {
-	if Conf == nil || !Conf.EnableDockerDiscovery || !dockerBusy.CompareAndSwap(false, true) {
+	if Conf == nil || !dockerBusy.CompareAndSwap(false, true) {
 		return
 	}
 	var rules []*model.AlertRule
@@ -101,6 +101,19 @@ func (m *dockerMonitor) tick(rules []*model.AlertRule, now time.Time) {
 				m.watches[k] = w
 			}
 			delete(pending, name)
+			if paused, deleted := pausedDocker(sid, name, now); name != "" && paused {
+				if w.cancel != nil {
+					w.cancel()
+				}
+				if deleted {
+					delete(m.watches, k)
+				} else {
+					w.last = now
+					w.since = time.Time{}
+					w.coverage = time.Time{}
+				}
+				return
+			}
 			known, bad := w.observe(a.Rules[0], v, r, now)
 			m.transition(k, w, server, known, bad, now)
 		}
@@ -277,7 +290,10 @@ func (m *dockerMonitor) transition(k dockerWatchKey, w *dockerWatch, server *mod
 	label := fmt.Sprintf("docker-%d-%d-%d-%t", a.ID, server.ID, w.incident, bad)
 	owner := server.GetUserID()
 	guard := func() bool {
-		if !Conf.EnableDockerDiscovery || !userIsAdmin(a.UserID) {
+		if !userIsAdmin(a.UserID) {
+			return false
+		}
+		if paused, _ := pausedDocker(server.ID, k.name, time.Now()); paused {
 			return false
 		}
 		current, ok := ServerShared.Get(server.ID)

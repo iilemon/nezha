@@ -31,7 +31,7 @@ func userSnapshot(v model.DockerInventory, probe bool, version string) *model.Do
 	out.Containers = make([]model.DockerContainer, len(v.Containers))
 	for i, r := range v.Containers {
 		network, published := r.NetworkSummary()
-		out.Containers[i] = model.DockerContainer{Network: network, Published: published, ID: r.ID, Name: r.Name, Image: r.Image, State: r.State, Health: r.Health, Created: r.Created, Started: r.Started}
+		out.Containers[i] = model.DockerContainer{Mode: r.Mode, Ports: r.Ports, Network: network, Published: published, ID: r.ID, Name: r.Name, Image: r.Image, State: r.State, Health: r.Health, Created: r.Created, Started: r.Started}
 	}
 	return out
 }
@@ -46,5 +46,29 @@ func (p *pageCache) userPage(k pageKey, v model.DockerInventory, probe, patch bo
 	out := userSnapshot(v, false, "")
 	out.ServerTime = now.Unix()
 	p.sync(k, out, base, now)
+	return out
+}
+
+// This projection has no cursor, identity, history or cache entry.
+func publicSnapshot(v model.DockerInventory, probe bool) *model.DockerInventory {
+	out := userSnapshot(v, true, "")
+	if !probe && out.Status == "ready" {
+		var counts [4]int
+		for _, r := range v.Containers {
+			counts[0]++
+			switch r.State {
+			case "running":
+				counts[1]++
+				if r.Health == "unhealthy" {
+					counts[3]++
+				}
+			case "exited":
+				counts[2]++
+			case "dead", "restarting":
+				counts[3]++
+			}
+		}
+		out.Summary = &counts
+	}
 	return out
 }

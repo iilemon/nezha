@@ -22,7 +22,7 @@ func TestDockerUserTab(t *testing.T) {
 	require.Error(t, err)
 	c.Set(model.CtxKeyAuthorizedUser, &model.User{Common: model.Common{ID: owner}, Role: model.RoleMember})
 	c.Request.Header.Set("X-Nezha-User", strconv.FormatUint(owner, 10))
-	singleton.Conf.EnableDockerDiscovery = true
+
 	v, err := getUserContainers(c)
 	require.NoError(t, err)
 	require.Equal(t, "disabled", v.Status)

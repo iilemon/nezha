@@ -15,10 +15,7 @@ func TestDockerProtocolIsolation(t *testing.T) {
 	singleton.Conf = &singleton.ConfigClass{Config: &model.Config{}}
 	v := metadata.Pairs(dockerCapability, "1", dockerDeltaCapability, "2")
 	ctx := metadata.NewIncomingContext(t.Context(), v)
-	if dockerRequested(ctx) {
-		t.Fatal("off by default")
-	}
-	singleton.Conf.EnableDockerDiscovery = true
+
 	if !dockerRequested(ctx) || !dockerDeltaRequested(ctx) {
 		t.Fatal("lost negotiation")
 	}

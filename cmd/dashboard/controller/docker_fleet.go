@@ -54,10 +54,7 @@ func dockerFleet(c *gin.Context) (*fleetPage, error) {
 		return nil, errors.New("permission denied")
 	}
 	result := &fleetPage{Nodes: []fleetNode{}}
-	if !singleton.Conf.EnableDockerDiscovery {
-		result.Disabled = true
-		return result, nil
-	}
+
 	after, err := strconv.ParseUint(c.DefaultQuery("after", "0"), 10, 64)
 	if err != nil {
 		return nil, errors.New("invalid cursor")

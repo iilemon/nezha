@@ -32,23 +32,24 @@ func TestDockerNetworkProjection(t *testing.T) {
 	require.Contains(t, string(admin.Containers[0].Ports), "18080")
 	require.NotContains(t, string(admin.Containers[0].Ports), "private")
 	member := read(false, admin.Version)
-	check(member)
+	require.Equal(t, row.Ports, member.Containers[0].Ports)
 	require.False(t, member.Unchanged)
 	require.Empty(t, member.Base)
 	require.Equal(t, "shared", member.Containers[0].Network)
 	require.Equal(t, "2", member.Containers[0].Published)
 	require.True(t, read(false, member.Version).Unchanged)
 	user := p.userPage(k, raw, false, true, "", now)
-	check(*user)
+	check(*publicSnapshot(raw, false))
+	require.Equal(t, row.Ports, user.Containers[0].Ports)
 	require.Equal(t, "2", user.Containers[0].Published)
 	raw.Version = "v2"
 	raw.Containers = []model.DockerContainer{{ID: "a", Name: "app", Mode: "secret-net", Ports: "[]"}}
 	delta := p.userPage(k, raw, false, true, user.Version, now)
-	check(*delta)
+	require.Equal(t, "secret-net", delta.Containers[0].Mode)
 	require.Equal(t, "v1", delta.Base)
 	require.Equal(t, "custom", delta.Containers[0].Network)
 	require.Equal(t, "0", delta.Containers[0].Published)
-	check(read(false, member.Version))
+	check(*publicSnapshot(raw, false))
 	require.Equal(t, "secret-net", read(true, member.Version).Containers[0].Mode)
 	for _, ports := range []string{"null", "[{}]", `[{"PrivatePort":88,"IP":"private","Type":"tcp"}]`, "[" + strings.Repeat("{},", 64) + "{}]"} {
 		var r model.DockerContainer
