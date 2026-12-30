@@ -46,7 +46,7 @@ type ConfigForGuests struct {
 }
 
 type ConfigDashboard struct {
-	// Local configuration only. Not editable through the settings endpoint.
+	// A legacy opt-in may migrate to members only, never to public visibility.
 	EnableDockerUserTab bool   `koanf:"enable_docker_user_tab" json:"-"`
 	DockerVisibility    string `koanf:"docker_visibility" json:"docker_visibility,omitempty"`
 

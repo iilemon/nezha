@@ -91,3 +91,32 @@ func TestDockerUserPageIsolation(t *testing.T) {
 	v.Session = "b"
 	require.Empty(t, get("2").Base)
 }
+
+func TestDockerPublicAccess(t *testing.T) {
+	cleanup, _ := setupMCPTest(t)
+	defer cleanup()
+	node, _ := singleton.ServerShared.Get(7)
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest("GET", "/api/v1/server/7/containers/tab?patch=1&version=spoof", nil)
+	c.Request.Header.Set("X-Nezha-User", "0")
+	c.Params = gin.Params{{Key: "id", Value: "7"}}
+	singleton.Conf.EnableDockerUserTab = true
+	require.Equal(t, "authorized", visibility(singleton.Conf.ConfigDashboard))
+	_, err := getUserContainers(c)
+	require.Error(t, err)
+	singleton.Conf.DockerVisibility = "public"
+	node.HideForGuest = true
+	_, err = getUserContainers(c)
+	require.Error(t, err)
+	node.HideForGuest = false
+	singleton.Conf.ForceAuth = true
+	_, err = getUserContainers(c)
+	require.Error(t, err)
+	singleton.Conf.ForceAuth = false
+	v, err := getUserContainers(c)
+	require.NoError(t, err)
+	require.Empty(t, v.Version)
+	require.Nil(t, v.Containers)
+	singleton.Conf.DockerVisibility = "invalid"
+	require.Equal(t, "hidden", visibility(singleton.Conf.ConfigDashboard))
+}

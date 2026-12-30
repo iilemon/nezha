@@ -84,7 +84,7 @@ func (op DockerOperation) valid() bool {
 	}
 	switch op.Action {
 	case "delete":
-		return op.Token == "" || op.Confirm == op.Name
+		return op.Name != "" && (op.Token == "" || op.Confirm == op.Name)
 	case "start", "stop", "restart", "policy", "memory", "cpu", "port":
 		return true
 	}
@@ -147,6 +147,9 @@ func ControlDocker(ctx context.Context, id, user uint64, op DockerOperation) (*D
 	operations.pending[id] = p
 	operations.Unlock()
 	defer func() { operations.Lock(); delete(operations.pending, id); operations.Unlock() }()
+	if confirm && op.Action == "delete" {
+		op.Confirm = op.Name
+	}
 	request := DockerRequest{op, p.request, now.Unix() + 8}
 	raw, _ := json.Marshal(request)
 	admit := func() (func(), error) {
@@ -160,6 +163,9 @@ func ControlDocker(ctx context.Context, id, user uint64, op DockerOperation) (*D
 		}
 		if confirm {
 			pauseDocker(id, op.Name, false)
+			if op.Action == "port" {
+				pauseDocker(id, "ndm-"+op.ID[:24], true)
+			}
 		}
 		return rel, nil
 	}
@@ -188,6 +194,9 @@ func ControlDocker(ctx context.Context, id, user uint64, op DockerOperation) (*D
 			operations.Unlock()
 			return &r, nil
 		case "done", "reverted", "uncertain", "refused", "conflict":
+			if confirm && (r.Code == "refused" || r.Code == "conflict") {
+				clearPause(id, op.Name)
+			}
 			if r.Code == "done" && confirm && op.Action == "delete" {
 				pauseDocker(id, op.Name, true)
 			}
@@ -226,4 +235,14 @@ func pausedDocker(id uint64, name string, now time.Time) (bool, bool) {
 		}
 	}
 	return false, false
+}
+
+func clearPause(id uint64, name string) {
+	operations.Lock()
+	defer operations.Unlock()
+	for i, p := range operations.pauses[id] {
+		if p.name == name {
+			operations.pauses[id][i].until = time.Time{}
+		}
+	}
 }

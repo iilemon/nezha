@@ -143,3 +143,29 @@ func TestDockerAlertBackoffAndRecovery(t *testing.T) {
 		t.Fatal("recovery")
 	}
 }
+
+func TestDockerPlannedOperations(t *testing.T) {
+	const id = 77777
+	defer func() { operations.Lock(); delete(operations.pauses, id); operations.Unlock() }()
+	pauseDocker(id, "api", false)
+	if paused, deleted := pausedDocker(id, "api", time.Now()); !paused || deleted {
+		t.Fatal("maintenance")
+	}
+	if paused, _ := pausedDocker(id, "worker", time.Now()); paused {
+		t.Fatal("neighbor")
+	}
+	if paused, _ := pausedDocker(id+1, "api", time.Now()); paused {
+		t.Fatal("other server")
+	}
+	if paused, _ := pausedDocker(id, "api", time.Now().Add(time.Minute)); paused {
+		t.Fatal("unbounded")
+	}
+	pauseDocker(id, "api", true)
+	if _, deleted := pausedDocker(id, "api", time.Now()); !deleted {
+		t.Fatal("planned deletion")
+	}
+	clearPause(id, "api")
+	if paused, _ := pausedDocker(id, "api", time.Now()); paused {
+		t.Fatal("refused action")
+	}
+}

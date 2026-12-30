@@ -12,7 +12,7 @@ import (
 )
 
 type DockerContainer struct {
-	Compose   bool        `json:"compose"`
+	Compose   *bool       `json:"compose,omitempty"`
 	Crash     bool        `json:"-"`
 	Restarts  string      `json:"-"`
 	Mode      string      `json:"network_mode,omitempty"`

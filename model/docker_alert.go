@@ -2,8 +2,13 @@ package model
 
 import "encoding/json"
 
+// Intern the two known values so unchanged rows remain comparable. Legacy
+// agents omit the field and cannot reliably distinguish Compose from Run.
+var dockerOrigins = [2]bool{false, true}
+
 // Evidence flows into the evaluator only. It is never part of a page or history.
 func (r *DockerContainer) UnmarshalJSON(raw []byte) error {
+	r.Compose = nil
 	type plain DockerContainer
 	v := struct {
 		*plain
@@ -12,6 +17,13 @@ func (r *DockerContainer) UnmarshalJSON(raw []byte) error {
 	}{plain: (*plain)(r)}
 	if err := json.Unmarshal(raw, &v); err != nil {
 		return err
+	}
+	if r.Compose != nil {
+		if *r.Compose {
+			r.Compose = &dockerOrigins[1]
+		} else {
+			r.Compose = &dockerOrigins[0]
+		}
 	}
 	r.Crash = v.Crash
 	if len(v.Restarts) <= 192 {
