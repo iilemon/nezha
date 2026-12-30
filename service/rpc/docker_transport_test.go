@@ -26,11 +26,18 @@ func TestDockerProtocolIsolation(t *testing.T) {
 	if dockerRequested(metadata.NewIncomingContext(t.Context(), v)) {
 		t.Fatal("ambiguous request")
 	}
-	for _, kind := range []uint64{dockerReportV1, dockerReportV2, model.TaskTypeKeepalive} {
-		if model.IsMCPRPCResult(kind) || model.IsServiceSentinelNeeded(kind) {
+	seen := map[uint64]bool{}
+	if model.IsMCPRPCResult(model.TaskTypeKeepalive) || model.IsServiceSentinelNeeded(model.TaskTypeKeepalive) {
+		t.Fatal("native heartbeat was claimed by another dispatcher")
+	}
+	for _, kind := range []uint64{dockerReportV1, dockerReportV2, singleton.DockerControlType} {
+		if seen[kind] || kind <= model.TaskTypeUpgradeFromDashboard || kind == model.TaskTypeKeepalive || model.IsMCPRPCResult(kind) || model.IsServiceSentinelNeeded(kind) {
 			t.Fatalf("upstream collision: %d", kind)
 		}
+		seen[kind] = true
 	}
+	noDocker.observe(nil, nil, &pb.TaskResult{Type: singleton.DockerControlType})
+	inventoryV1.observe(nil, nil, &pb.TaskResult{Type: singleton.DockerControlType})
 	for _, kind := range []uint64{model.TaskTypeCommand, model.TaskTypeExec, model.TaskTypeHTTPGet, 999} {
 		// No model access is allowed on unrecognized/native tasks.
 		for _, proto := range []dockerProtocol{noDocker, inventoryV1, inventoryV2} {

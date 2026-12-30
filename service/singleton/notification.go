@@ -507,12 +507,19 @@ func (c *NotificationClass) deliverNotification(ctx context.Context, notificatio
 	// own delivery, so the copy cannot outlive a deletion or an edit.
 	c.listMu.RLock()
 	ids := make([]uint64, 0, len(c.groupToIDList[notificationGroupID]))
+	docker, tracked := ctx.Value(dockerDeliveryKey{}).(dockerDelivery)
+	if tracked {
+		docker.prune(c.groupToIDList[notificationGroupID])
+	}
 	for id := range c.groupToIDList[notificationGroupID] {
 		ids = append(ids, id)
 	}
 	c.listMu.RUnlock()
 
 	if len(ids) == 0 {
+		if tracked && !docker.alert {
+			return true
+		}
 		log.Printf("NEZHA>> Notification group %d has no recipients", notificationGroupID)
 		return false
 	}
@@ -552,6 +559,10 @@ func (c *NotificationClass) sendRecipient(ctx context.Context, notificationGroup
 	if n == nil {
 		return false
 	}
+	delivery, tracked := ctx.Value(dockerDeliveryKey{}).(dockerDelivery)
+	if tracked && !delivery.wanted(n) {
+		return true
+	}
 	var generation uint64
 	if cacheKey != "" {
 		c.deliveryMu.Lock()
@@ -581,6 +592,9 @@ func (c *NotificationClass) sendRecipient(ctx context.Context, notificationGroup
 		return false
 	}
 	log.Printf("NEZHA>> Sending notification to %s succeeded", n.Name)
+	if tracked {
+		delivery.delivered(n)
+	}
 	if cacheKey != "" {
 		if history.Duration == 0 {
 			history.Duration = firstNotificationDelay

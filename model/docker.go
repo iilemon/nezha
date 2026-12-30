@@ -39,6 +39,7 @@ type DockerInventory struct {
 	Manage     bool                 `json:"manage,omitempty"`
 	Summary    *[4]int              `json:"summary,omitempty"`
 	EventEpoch uint64               `json:"-"`
+	EventLoss  uint64               `json:"-"`
 	EngineDown bool                 `json:"-"`
 	ServerTime int64                `json:"server_time,omitempty"`
 	Session    string               `json:"-"`

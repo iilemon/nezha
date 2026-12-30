@@ -350,9 +350,14 @@ func OnDeleteAlert(id []uint64) {
 	}
 }
 
+type AlertRuleRevision struct {
+	Rules     []*model.Rule
+	UpdatedAt time.Time
+}
+
 // OnServersDeleted publishes updated alert rules and clears per-server alert
 // state and statistics for deleted servers.
-func OnServersDeleted(rulesByAlert map[uint64][]*model.Rule, deletedServerIDs []uint64) {
+func OnServersDeleted(rulesByAlert map[uint64]AlertRuleRevision, deletedServerIDs []uint64) {
 	if len(rulesByAlert) == 0 && len(deletedServerIDs) == 0 {
 		return
 	}
@@ -385,7 +390,8 @@ func OnServersDeleted(rulesByAlert map[uint64][]*model.Rule, deletedServerIDs []
 		if alert == nil {
 			continue
 		}
-		updatedRules, hasRuleUpdates := rulesByAlert[alert.ID]
+		revision, hasRuleUpdates := rulesByAlert[alert.ID]
+		updatedRules := revision.Rules
 		needsClone := hasRuleUpdates
 		if !needsClone && len(deletedServerIDs) > 0 {
 			for _, rule := range alert.Rules {
@@ -402,6 +408,9 @@ func OnServersDeleted(rulesByAlert map[uint64][]*model.Rule, deletedServerIDs []
 			continue
 		}
 		nextAlert := *alert
+		if hasRuleUpdates {
+			nextAlert.UpdatedAt = revision.UpdatedAt
+		}
 		nextAlert.Rules = slices.Clone(alert.Rules)
 		for j, rule := range nextAlert.Rules {
 			if rule == nil {

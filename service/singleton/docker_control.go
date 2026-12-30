@@ -39,7 +39,7 @@ type DockerReply struct {
 }
 
 type pendingDocker struct {
-	server   *model.Server
+	stream   pb.NezhaService_RequestTaskServer
 	request  string
 	response chan DockerReply
 }
@@ -71,7 +71,7 @@ func DockerResult(server *model.Server, raw string) {
 	}
 	operations.Lock()
 	defer operations.Unlock()
-	if p, ok := operations.pending[server.ID]; ok && p.server == server && p.request == r.Request {
+	if p, ok := operations.pending[server.ID]; ok && p.request == r.Request && server.CurrentDockerStream(p.stream) {
 		select {
 		case p.response <- r:
 		default:
@@ -100,6 +100,7 @@ func ControlDocker(ctx context.Context, id, user uint64, op DockerOperation) (*D
 	}
 	epoch := ServerControlEpoch(id)
 	owner := s.GetUserID()
+	stream := s.GetTaskStream()
 	v := s.DockerInventory(time.Now())
 	release()
 	valid := func(view model.DockerInventory) bool {
@@ -113,14 +114,14 @@ func ControlDocker(ctx context.Context, id, user uint64, op DockerOperation) (*D
 		}
 		return false
 	}
-	if !valid(v) {
+	if stream == nil || !valid(v) {
 		return nil, invalidDocker
 	}
 	var nonce [16]byte
 	if _, err := rand.Read(nonce[:]); err != nil {
 		return nil, invalidDocker
 	}
-	p := pendingDocker{s, hex.EncodeToString(nonce[:]), make(chan DockerReply, 1)}
+	p := pendingDocker{stream, hex.EncodeToString(nonce[:]), make(chan DockerReply, 1)}
 	confirm := op.Token != ""
 	op.Confirm = ""
 	key := dockerTicket{op, user, owner, epoch, v.Session, time.Time{}}
@@ -152,14 +153,25 @@ func ControlDocker(ctx context.Context, id, user uint64, op DockerOperation) (*D
 	}
 	request := DockerRequest{op, p.request, now.Unix() + 8}
 	raw, _ := json.Marshal(request)
-	admit := func() (func(), error) {
+	// A metadata edit replaces the Server pointer but preserves the live
+	// stream. Never accept a different session, even after ownership rollback.
+	authorize := func(dispatch bool) (func(), error) {
 		rel, current, e := BeginServerControl(id, user, true)
 		if e != nil {
 			return nil, e
 		}
-		if ctx.Err() != nil || current != s || !userIsAdmin(user) || ServerControlTransitioning(id) || ServerControlEpoch(id) != epoch || s.GetUserID() != owner || !valid(s.DockerInventory(time.Now())) || time.Now().Unix() >= request.Expires {
+		view := current.DockerInventory(time.Now())
+		if !current.CurrentDockerStream(stream) || !userIsAdmin(user) || ServerControlTransitioning(id) || ServerControlEpoch(id) != epoch || current.GetUserID() != owner || view.Session != v.Session || !view.Manage ||
+			dispatch && (ctx.Err() != nil || !valid(view) || time.Now().Unix() >= request.Expires) {
 			rel()
 			return nil, invalidDocker
+		}
+		return rel, nil
+	}
+	admit := func() (func(), error) {
+		rel, e := authorize(true)
+		if e != nil {
+			return nil, e
 		}
 		if confirm {
 			pauseDocker(id, op.Name, false)
@@ -172,15 +184,23 @@ func ControlDocker(ctx context.Context, id, user uint64, op DockerOperation) (*D
 	if s.QueueTaskGuarded(&pb.Task{Type: DockerControlType, Data: string(raw)}, admit) != nil {
 		return nil, invalidDocker
 	}
+	unknown := func() (*DockerReply, error) {
+		if confirm {
+			return &DockerReply{Code: "uncertain"}, nil
+		}
+		return nil, invalidDocker
+	}
 	select {
 	case <-ctx.Done():
-		return nil, invalidDocker
+		return unknown()
 	case <-time.After(45 * time.Second):
-		return nil, invalidDocker
+		return unknown()
 	case r := <-p.response:
-		if !userIsAdmin(user) || ServerControlEpoch(id) != epoch || s.GetUserID() != owner {
+		rel, e := authorize(false)
+		if e != nil {
 			return nil, invalidDocker
 		}
+		defer rel()
 		r.Request = ""
 		switch r.Code {
 		case "preview":

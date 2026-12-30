@@ -90,3 +90,30 @@ func TestDockerUntrustedClock(t *testing.T) {
 		}
 	}
 }
+
+func TestDockerClockLossRequiresFullEvidence(t *testing.T) {
+	now := time.Unix(100, 0)
+	var snap dockerSnapshot
+	send := func(data string) {
+		snap.receive(&pb.TaskResult{Id: snap.seq + 1, Successful: true, Data: data}, now)
+		require.Equal(t, "ready", snap.Status)
+	}
+	full := func(sample string) {
+		send(`{"sampled":` + sample + `,"epoch":4,"full":[{"id":"` + strings.Repeat("a", 64) + `","name":"app","image":"repo","state":"running","restarts":"95"}]}`)
+	}
+	for _, stamp := range []string{"89", "111"} {
+		full("90")
+		require.EqualValues(t, 4, snap.EventEpoch)
+		send(`{"sampled":` + stamp + `,"remove":[]}`)
+		loss := snap.EventLoss
+		require.NotZero(t, loss)
+		require.Zero(t, snap.EventEpoch)
+		require.Empty(t, snap.Containers[0].Restarts)
+		send(`{"sampled":100,"remove":[]}`)
+		require.Zero(t, snap.EventEpoch)
+		full("110")
+		require.Equal(t, loss, snap.EventLoss)
+		require.EqualValues(t, 4, snap.EventEpoch)
+		require.Equal(t, "95", snap.Containers[0].Restarts)
+	}
+}

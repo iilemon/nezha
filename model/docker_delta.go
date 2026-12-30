@@ -162,8 +162,18 @@ func (s *dockerSnapshot) receive(r *pb.TaskResult, now time.Time) {
 		s.EventEpoch = p.Epoch
 	}
 	// Bound agent clock error. Older senders do not attest their clock.
+	trusted := p.Sampled >= now.Unix()-10 && p.Sampled <= now.Unix()+10
+	if !trusted {
+		// An empty restart list is not evidence of zero events. Only a new
+		// full checkpoint can attest the entire observation window again.
+		// Even a full resync between sentinel ticks must break continuity.
+		if s.EventEpoch != 0 {
+			s.EventLoss++
+		}
+		s.EventEpoch = 0
+	}
 	for i, r := range rows {
-		if p.Sampled < now.Unix()-10 || p.Sampled > now.Unix()+10 {
+		if !trusted {
 			rows[i].Started = 0
 			rows[i].Crash = false
 			rows[i].Restarts = ""

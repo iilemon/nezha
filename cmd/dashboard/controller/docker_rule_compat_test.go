@@ -1,6 +1,8 @@
 package controller
 
 import (
+	"bytes"
+	"encoding/json"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -8,6 +10,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/nezhahq/nezha/model"
+	"github.com/nezhahq/nezha/service/singleton"
 	"github.com/stretchr/testify/require"
 )
 
@@ -39,4 +42,46 @@ func TestDockerRuleCompatibility(t *testing.T) {
 		var s ruleSelection
 		require.Equal(t, q == "?docker=1", s.bind(c) != nil)
 	}
+}
+
+func TestDockerDeleteNodeInvalidatesSelection(t *testing.T) {
+	cleanup, uid := setupMCPTest(t)
+	defer cleanup()
+	db := singleton.DB
+	require.NoError(t, db.AutoMigrate(&model.AlertRule{}))
+	host := &model.AlertRule{Common: model.Common{UserID: uid}, Rules: []*model.Rule{{Type: "cpu"}}}
+	docker := &model.AlertRule{Common: model.Common{UserID: uid}, Rules: []*model.Rule{{Type: "docker", Docker: &model.DockerCondition{Kind: "missing"}, Ignore: map[uint64]bool{7: true}}}}
+	require.NoError(t, db.Create(host).Error)
+	require.NoError(t, db.Create(docker).Error)
+	original := singleton.Alerts
+	defer func() { singleton.Alerts = original }()
+	singleton.Alerts = []*model.AlertRule{host, docker}
+	old := ruleSelection{IDs: []uint64{host.ID, docker.ID}, Revisions: map[uint64]time.Time{host.ID: host.UpdatedAt, docker.ID: docker.UpdatedAt}}
+	changed, err := removeDeletedAlertRuleServers(db, []uint64{7})
+	require.NoError(t, err)
+	singleton.OnServersDeleted(changed, []uint64{7})
+	var rows []model.AlertRule
+	require.NoError(t, db.Order("id").Find(&rows).Error)
+	require.ErrorIs(t, old.validate(rows), errDockerRuleConflict)
+	remove := func(selection ruleSelection) error {
+		body, err := json.Marshal(selection)
+		require.NoError(t, err)
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest("POST", "/batch-delete/alert-rule?docker=1", bytes.NewReader(body))
+		c.Set(model.CtxKeyAuthorizedUser, &model.User{Common: model.Common{ID: uid}, Role: model.RoleAdmin})
+		_, err = batchDeleteAlertRule(c)
+		return err
+	}
+	require.ErrorIs(t, remove(old), errDockerRuleConflict)
+	var count int64
+	require.NoError(t, db.Model(&model.AlertRule{}).Count(&count).Error)
+	require.EqualValues(t, 2, count)
+	latest := singleton.CopyAlertRules()
+	require.Equal(t, host.UpdatedAt.UnixNano(), latest[0].UpdatedAt.UnixNano())
+	require.Empty(t, latest[1].Rules[0].Ignore)
+	old.Revisions[docker.ID] = latest[1].UpdatedAt
+	require.NoError(t, old.validate(rows))
+	require.NoError(t, remove(ruleSelection{IDs: []uint64{docker.ID}, Revisions: map[uint64]time.Time{docker.ID: latest[1].UpdatedAt}}))
+	require.NoError(t, db.Model(&model.AlertRule{}).Count(&count).Error)
+	require.EqualValues(t, 1, count)
 }

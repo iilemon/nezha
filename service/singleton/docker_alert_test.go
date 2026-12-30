@@ -2,7 +2,12 @@ package singleton
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"github.com/nezhahq/nezha/model"
+	"github.com/patrickmn/go-cache"
+	"github.com/stretchr/testify/require"
+	"strings"
 	"testing"
 	"time"
 )
@@ -95,6 +100,146 @@ func TestDockerWindows(t *testing.T) {
 			r = model.DockerContainer{ID: "b", State: "running", Health: "healthy"}
 			if ok, bad := w.observe(rule, v, r, time.Unix(int64(1002+tt.duration), 0)); !ok || bad {
 				t.Fatal("replacement")
+			}
+		})
+	}
+}
+
+func TestDockerClockGapBetweenTicks(t *testing.T) {
+	now := time.Unix(100, 0)
+	w := dockerWatch{active: true, session: "s", id: "a", last: now.Add(-time.Second), coverage: now.Add(-time.Minute), epoch: 4}
+	v := model.DockerInventory{Session: "s", Status: "ready", EventEpoch: 4, EventLoss: 1}
+	rule := &model.Rule{Docker: &model.DockerCondition{Kind: "restart", Count: 3}, Duration: 3}
+	for i := 0; i <= 3; i++ {
+		known, bad := w.observe(rule, v, model.DockerContainer{ID: "a", State: "running"}, now.Add(time.Duration(i)*time.Second))
+		require.Equal(t, i == 3, known)
+		require.False(t, bad)
+		require.True(t, w.active)
+	}
+}
+
+func TestDockerCoverageFairAndBounded(t *testing.T) {
+	server := &model.Server{Common: model.Common{ID: 7, UserID: 8}}
+	model.InitServer(server)
+	lease := server.AttachStateStream(alertTestStateStream{})
+	defer lease.Clear()
+	stream := newCapturedTaskStream()
+	server.SetTaskStream(stream)
+	server.EnableDockerStream(stream, false)
+	replaceServerSharedForSecurityTest(t, server)
+	replaceUserInfoMapForSecurityTest(t, map[uint64]model.UserInfo{5: {Role: model.RoleAdmin}})
+	now := time.Now()
+	require.True(t, lease.UpdateState(&model.HostState{}, now))
+	var rows []string
+	for i := 0; i < 512; i++ {
+		rows = append(rows, fmt.Sprintf(`{"id":"%064x","name":"app%03d","image":"sample","state":"running"}`, i+1, i))
+	}
+	server.ReportDocker(stream, true, "["+strings.Join(rows, ",")+"]", now)
+	rules := make([]*model.AlertRule, 9)
+	for i := range rules {
+		rules[i] = &model.AlertRule{Common: model.Common{ID: uint64(i + 1), UserID: 5}, NotificationGroupID: 3, TriggerMode: 1,
+			Rules: []*model.Rule{{Type: "docker", Docker: &model.DockerCondition{Kind: "missing"}, Cover: model.RuleCoverIgnoreAll, Ignore: map[uint64]bool{7: true}, Duration: 60}}}
+	}
+	var m dockerMonitor
+	coverage := m.tick(rules, now)
+	require.Len(t, m.watches, 4096)
+	require.Equal(t, 512, coverage.skipped)
+	require.Equal(t, 9, coverage.limited)
+	for _, a := range rules {
+		require.NotNil(t, m.watches[dockerWatchKey{a, "app000"}])
+	}
+	retained := m.watches[dockerWatchKey{rules[0], "app000"}]
+	retained.active = true
+	rows[0] = strings.Replace(rows[0], "app000", "newname", 1)
+	server.ReportDocker(stream, true, "["+strings.Join(rows, ",")+"]", now.Add(3*time.Second))
+	coverage = m.tick(rules, now.Add(3*time.Second))
+	require.Positive(t, coverage.skipped)
+	require.Same(t, retained, m.watches[dockerWatchKey{rules[0], "app000"}])
+	coverage = m.tick(rules[:7], now.Add(6*time.Second))
+	require.Zero(t, coverage.skipped)
+	require.NotNil(t, m.watches[dockerWatchKey{rules[0], "newname"}])
+	require.Len(t, m.watches, 7*513)
+	// One broad rule can use spare slots from low-demand rules.
+	m = dockerMonitor{}
+	for _, a := range rules[1:] {
+		a.Rules[0].Docker.Name = "app001"
+	}
+	coverage = m.tick(rules, now.Add(9*time.Second))
+	require.Zero(t, coverage.skipped)
+	require.Len(t, m.watches, 512+8)
+}
+
+func TestDockerPartialRecovery(t *testing.T) {
+	for _, scenario := range []string{"partial", "retry", "removed", "edited", "revoked"} {
+		t.Run(scenario, func(t *testing.T) {
+			before, oldCache, oldAlerts := NotificationShared, Cache, Alerts
+			defer func() { NotificationShared, Cache, Alerts = before, oldCache, oldAlerts }()
+			Cache = cache.New(time.Minute, 0)
+			server := &model.Server{Common: model.Common{ID: 7, UserID: 8}}
+			replaceServerSharedForSecurityTest(t, server)
+			replaceUserInfoMapForSecurityTest(t, map[uint64]model.UserInfo{5: {Role: model.RoleAdmin}})
+			enabled := true
+			a := &model.AlertRule{Common: model.Common{ID: 1, UserID: 5}, Enable: &enabled, NotificationGroupID: 3, Rules: []*model.Rule{{Type: "docker", Docker: &model.DockerCondition{Kind: "missing"}}}}
+			Alerts = []*model.AlertRule{a}
+			first := &model.Notification{Common: model.Common{ID: 1}}
+			second := &model.Notification{Common: model.Common{ID: 2}}
+			nc := newNotificationClassWithItems(first, second)
+			NotificationShared = nc
+			nc.UpdateGroup(&model.NotificationGroup{Common: model.Common{ID: 3}}, []uint64{1, 2})
+			alerts, recoveries := map[uint64]int{}, map[uint64]int{}
+			nc.sendForTest = func(n *model.Notification, text string, _ *model.Server) error {
+				if strings.Contains(text, "RECOVERED") {
+					recoveries[n.ID]++
+					return nil
+				}
+				alerts[n.ID]++
+				if n.ID == 2 && alerts[n.ID] == 1 {
+					return errors.New("offline")
+				}
+				return nil
+			}
+			m := dockerMonitor{slots: make(chan struct{}, 4)}
+			w := new(dockerWatch)
+			k := dockerWatchKey{a, "app"}
+			now := time.Now()
+			step := func(sec int, bad bool) {
+				m.transition(k, w, server, true, bad, now.Add(time.Duration(sec)*time.Second))
+				require.Eventually(t, func() bool { return len(m.slots) == 0 }, time.Second, time.Millisecond)
+			}
+			step(0, true)
+			step(3, true)
+			require.Equal(t, map[uint64]int{1: 1, 2: 1}, alerts)
+			Cache.Flush()
+			switch scenario {
+			case "retry":
+				step(36, true)
+				step(39, true)
+				require.Equal(t, map[uint64]int{1: 1, 2: 2}, alerts)
+			case "removed":
+				nc.UpdateGroup(&model.NotificationGroup{Common: model.Common{ID: 3}}, []uint64{2})
+			case "edited":
+				nc.listMu.Lock()
+				nc.groupToIDList[3][1] = &model.Notification{Common: model.Common{ID: 1, UpdatedAt: now}}
+				nc.listMu.Unlock()
+			case "revoked":
+				UserLock.Lock()
+				delete(UserInfoMap, 5)
+				UserLock.Unlock()
+			}
+			recovery := 6
+			if scenario == "retry" {
+				recovery = 42
+			}
+			step(recovery, false)
+			step(recovery+3, false)
+			step(recovery+6, false)
+			switch scenario {
+			case "retry":
+				require.Equal(t, map[uint64]int{1: 1, 2: 1}, recoveries)
+			case "partial":
+				require.Equal(t, map[uint64]int{1: 1}, recoveries)
+			default:
+				require.Empty(t, recoveries)
 			}
 		})
 	}
