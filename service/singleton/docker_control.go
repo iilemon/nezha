@@ -194,7 +194,7 @@ func ControlDocker(ctx context.Context, id, user uint64, login string, op Docker
 			return nil, e
 		}
 		view := current.DockerInventory(time.Now())
-		if !current.CurrentDockerStream(stream) || !userIsAdmin(user) || ServerControlTransitioning(id) || ServerControlEpoch(id) != epoch || current.GetUserID() != owner || view.Session != v.Session || !view.Manage ||
+		if !current.CurrentDockerStream(stream) || !userIsAdmin(user) || ServerControlEpoch(id) != epoch || current.GetUserID() != owner || view.Session != v.Session || !view.Manage ||
 			ctx.Err() != nil || (dispatch || !confirm) && !valid(view) ||
 			dispatch && time.Now().Unix() >= request.Expires {
 			rel()

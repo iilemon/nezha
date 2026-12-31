@@ -32,6 +32,13 @@ func TestDockerControlInFlight(t *testing.T) {
 			data := `{"f":[{"i":"` + op.ID + `","n":"app","g":"repo","s":"running","o":true}]}`
 			s.ReceiveDocker(stream, &pb.TaskResult{Successful: true, Id: 1, Type: 0x444f4302, Data: data}, now)
 			loading := strings.HasPrefix(scenario, "source")
+			if scenario == "source" {
+				// Administrators retain native control during a transfer. Ownership
+				// and epoch changes still invalidate an operation in flight.
+				transfer.mu.Lock()
+				transfer.initiating = map[uint64]bool{7: true}
+				transfer.mu.Unlock()
+			}
 			revision := strings.Repeat("a", 64)
 			if preview || loading || scenario == "edit" {
 				op.Action = "compose"
