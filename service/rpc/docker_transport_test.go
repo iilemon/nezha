@@ -55,16 +55,16 @@ func TestDockerIndependentNegotiation(t *testing.T) {
 		protocol dockerProtocol
 		manage   bool
 	}{
-		{"missing-keys", "127.0.0.1", nil, false, false},
-		{"active", "127.0.0.1", []string{"nezha-docker-keys", "1", "nezha-docker-control", "1"}, true, true},
-		{"plaintext", "192.0.2.1", []string{"nezha-docker-keys", "1", "nezha-docker-control", "1"}, true, false},
-		{"reconnected", "::1", []string{"nezha-docker-keys", "1"}, true, false},
-		{"duplicate-control", "::1", []string{"nezha-docker-keys", "1", "nezha-docker-control", "1", "nezha-docker-control", "1"}, true, false},
-		{"duplicate-delta", "::1", []string{"nezha-docker-keys", "1", dockerDeltaCapability, "2"}, false, false},
-		{"unsupported-keys", "::1", []string{"nezha-docker-keys", "9"}, false, false},
+		{"missing-version", "127.0.0.1", nil, false, false},
+		{"active", "127.0.0.1", []string{dockerCapability, "1", "nezha-docker-control", "1"}, true, true},
+		{"plaintext", "192.0.2.1", []string{dockerCapability, "1", "nezha-docker-control", "1"}, true, false},
+		{"reconnected", "::1", []string{dockerCapability, "1"}, true, false},
+		{"duplicate-control", "::1", []string{dockerCapability, "1", "nezha-docker-control", "1", "nezha-docker-control", "1"}, true, false},
+		{"duplicate-version", "::1", []string{dockerCapability, "1", dockerCapability, "1"}, false, false},
+		{"unsupported-version", "::1", []string{dockerCapability, "9"}, false, false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			md := metadata.Pairs(append([]string{dockerCapability, "1", dockerDeltaCapability, "2"}, tt.extra...)...)
+			md := metadata.Pairs(tt.extra...)
 			ctx := metadata.NewIncomingContext(t.Context(), md)
 			ctx = peer.NewContext(ctx, &peer.Peer{Addr: &net.TCPAddr{IP: net.ParseIP(tt.ip)}})
 			require.Equal(t, bool(tt.protocol), len(dockerHeader(ctx)) > 0)

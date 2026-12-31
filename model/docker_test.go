@@ -37,14 +37,14 @@ func TestDockerLifecycle(t *testing.T) {
 		checkpoint(string(data))
 	}
 	report(a)
-	require.Empty(t, view().Changes)
 	report(a, b)
-	require.Equal(t, "added", view().Changes[0].Kind)
+	require.Len(t, view().Containers, 2)
+	version := view().Version
 	report(b, a)
-	require.Len(t, view().Changes, 1)
+	require.Equal(t, version, view().Version)
 	a.Health = "unhealthy"
 	report(a, b)
-	require.Equal(t, "changed", view().Changes[0].Kind)
+	require.NotEqual(t, version, view().Version)
 	last := view()
 	for _, raw := range []string{"null", "[{}]", strings.Repeat(" ", (512<<10)+1)} {
 		now = now.Add(5 * time.Second)
@@ -52,37 +52,22 @@ func TestDockerLifecycle(t *testing.T) {
 		require.Equal(t, "error", view().Status)
 		require.Equal(t, last.UpdatedAt, view().UpdatedAt)
 		require.Equal(t, last.Containers, view().Containers)
-		require.Equal(t, last.Changes, view().Changes)
 	}
 	a.ID = strings.Repeat("c", 64)
 	report(a, b)
 	require.Equal(t, "ready", view().Status)
-	require.Equal(t, "rebuilt", view().Changes[0].Kind)
+	require.NotEqual(t, last.Version, view().Version)
 	report(a)
-	require.Equal(t, "removed", view().Changes[0].Kind)
+	require.Len(t, view().Containers, 1)
 	now = now.Add(91 * time.Second)
 	require.Equal(t, "stale", view().Status)
 	s.SetUserID(8)
 	require.Empty(t, view().Containers)
-	require.Empty(t, view().Changes)
 	s.SetTaskStream(&raceProbeStream{})
 	report(a)
 	require.Equal(t, "unavailable", view().Status)
 	s.SetTaskStream(nil)
 	require.Equal(t, "offline", view().Status)
-}
-
-func TestDockerDiffRenameAndReuse(t *testing.T) {
-	old := DockerContainer{ID: "a", Name: "api"}
-	rows := []DockerContainer{{ID: "a", Name: "web"}, {ID: "b", Name: "api"}}
-	events := dockerChanges([]DockerContainer{old}, rows, nil, 1)
-	require.Equal(t, "changed", events[0].Kind)
-	require.Equal(t, "added", events[1].Kind)
-	for i := range 100 {
-		events = dockerChanges(nil, rows, events, int64(i))
-	}
-	require.Len(t, events, 20)
-	require.EqualValues(t, 99, events[0].At)
 }
 
 func TestDockerReportProjection(t *testing.T) {

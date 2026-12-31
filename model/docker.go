@@ -11,42 +11,34 @@ import (
 )
 
 type DockerContainer struct {
-	Compose  *bool       `json:"compose,omitempty"`
+	Compose  *bool       `json:"o,omitempty"`
 	Crash    bool        `json:"-"`
 	Restarts string      `json:"-"`
-	Mode     string      `json:"network_mode,omitempty"`
-	Ports    DockerPorts `json:"ports,omitempty"`
-	Created  int64       `json:"created,omitempty"`
-	Started  int64       `json:"started,omitempty"`
-	ID       string      `json:"id"`
-	Name     string      `json:"name"`
-	Image    string      `json:"image"`
-	State    string      `json:"state"`
-	Health   string      `json:"health,omitempty"`
-}
-
-type DockerChange struct {
-	Kind string `json:"kind"`
-	Name string `json:"name"`
-	ID   string `json:"id"`
-	At   int64  `json:"at"`
+	Mode     string      `json:"m,omitempty"`
+	Ports    DockerPorts `json:"p,omitempty"`
+	Created  int64       `json:"c,omitempty"`
+	Started  int64       `json:"t,omitempty"`
+	ID       string      `json:"i"`
+	Name     string      `json:"n"`
+	Image    string      `json:"g"`
+	State    string      `json:"s"`
+	Health   string      `json:"h,omitempty"`
 }
 
 type DockerInventory struct {
-	Manage     bool              `json:"manage,omitempty"`
-	Summary    *[4]int           `json:"summary,omitempty"`
+	Manage     bool              `json:"m,omitempty"`
+	Summary    *[4]int           `json:"s,omitempty"`
 	EventEpoch uint64            `json:"-"`
 	EventLoss  uint64            `json:"-"`
 	EngineDown bool              `json:"-"`
-	ServerTime int64             `json:"server_time,omitempty"`
+	ServerTime int64             `json:"t,omitempty"`
 	Session    string            `json:"-"`
-	Version    string            `json:"version,omitempty"`
-	Unchanged  bool              `json:"unchanged,omitempty"`
-	Polling    bool              `json:"polling,omitempty"`
-	Status     string            `json:"status"`
-	UpdatedAt  int64             `json:"updated_at"`
-	Containers []DockerContainer `json:"containers"`
-	Changes    []DockerChange    `json:"changes"`
+	Version    string            `json:"v,omitempty"`
+	Unchanged  bool              `json:"u,omitempty"`
+	Polling    bool              `json:"p,omitempty"`
+	Status     string            `json:"q"`
+	UpdatedAt  int64             `json:"a"`
+	Containers []DockerContainer `json:"c"`
 }
 
 // Immutable after publication. The holder is replaced on disconnect, and
@@ -85,9 +77,6 @@ func (snap *dockerSnapshot) accept(rows []DockerContainer, now time.Time) {
 	snap.UpdatedAt = now.Unix()
 	if snap.Containers != nil && slices.Equal(snap.Containers, rows) {
 		return
-	}
-	if snap.Containers != nil {
-		snap.Changes = dockerChanges(snap.Containers, rows, snap.Changes, now.Unix())
 	}
 	snap.Containers = rows
 	snap.Version = nextDockerVersion()
@@ -128,52 +117,6 @@ func validateRows(rows []DockerContainer) []DockerContainer {
 	}
 	sort.Slice(rows, func(i, j int) bool { return rows[i].Name < rows[j].Name })
 	return rows
-}
-
-// Match surviving IDs before pairing disappearing and newly-created IDs
-// by name. A rename that frees the original name is not a rebuild.
-func dockerChanges(before, after []DockerContainer, history []DockerChange, at int64) []DockerChange {
-	const limit = 20
-	old, missing := map[string]DockerContainer{}, map[string]DockerContainer{}
-	current := map[string]bool{}
-	for _, r := range after {
-		current[r.ID] = true
-	}
-	for _, r := range before {
-		old[r.ID] = r
-		if !current[r.ID] {
-			missing[r.Name] = r
-		}
-	}
-	events := make([]DockerChange, 0, limit)
-	add := func(kind string, r DockerContainer) {
-		if len(events) < limit {
-			events = append(events, DockerChange{Kind: kind, Name: r.Name, ID: r.ID, At: at})
-		}
-	}
-	for _, r := range after {
-		if prior, exists := old[r.ID]; exists {
-			// An observation becoming unknown after a lost event stream isn't a lifecycle change.
-			prior.Created, prior.Started = r.Created, r.Started
-			if prior != r {
-				add("changed", r)
-			}
-		} else if _, exists := missing[r.Name]; exists {
-			add("rebuilt", r)
-			delete(missing, r.Name)
-		} else {
-			add("added", r)
-		}
-	}
-	for _, r := range before {
-		if _, exists := missing[r.Name]; exists {
-			add("removed", r)
-		}
-	}
-	if len(events) == 0 {
-		return history
-	}
-	return append(events, history[:min(len(history), limit-len(events))]...)
 }
 
 func (s *Server) DockerInventory(now time.Time) DockerInventory {

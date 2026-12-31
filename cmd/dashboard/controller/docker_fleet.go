@@ -15,15 +15,15 @@ import (
 const fleetBatch = 32
 
 type fleetNode struct {
-	ID   uint64 `json:"id"`
-	Name string `json:"name"`
+	ID   uint64 `json:"i"`
+	Name string `json:"n"`
 	model.DockerInventory
 }
 
 type fleetPage struct {
-	Disabled bool        `json:"disabled,omitempty"`
-	Nodes    []fleetNode `json:"nodes"`
-	Next     uint64      `json:"next,omitempty"`
+	Disabled bool        `json:"d,omitempty"`
+	Nodes    []fleetNode `json:"z"`
+	Next     uint64      `json:"x,omitempty"`
 }
 
 // Version hints are not a selection or an authorization grant.

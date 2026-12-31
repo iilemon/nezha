@@ -46,7 +46,7 @@ func TestDockerDeltaAndKeepalive(t *testing.T) {
 	require.Equal(t, "ready", view().Status)
 	require.False(t, send(2, map[string]any{"u": []shortDockerRow{b}}))
 	require.NotEqual(t, version, view().Version)
-	require.Equal(t, "added", view().Changes[0].Kind)
+	require.Len(t, view().Containers, 2)
 	require.False(t, send(1, full))
 	require.Len(t, view().Containers, 2)
 	require.True(t, send(4, map[string]any{"d": []string{a.ID}}))

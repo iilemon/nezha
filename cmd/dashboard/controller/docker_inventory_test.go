@@ -105,17 +105,14 @@ func TestDockerVersionHints(t *testing.T) {
 	v := model.DockerInventory{
 		Status: "ready", Version: "new", Manage: true,
 		Containers: []model.DockerContainer{{ID: "a", Name: "renamed"}},
-		Changes:    []model.DockerChange{{Kind: "removed", ID: "b"}},
 	}
 	same := adminPage(v, true, "new", now)
 	require.True(t, same.Unchanged)
 	require.Nil(t, same.Containers)
-	require.Nil(t, same.Changes)
 	for _, hint := range []string{"", "old", "m-new"} {
 		page := adminPage(v, true, hint, now)
 		require.False(t, page.Unchanged)
 		require.Equal(t, v.Containers, page.Containers)
-		require.Equal(t, v.Changes, page.Changes)
 	}
 	member := adminPage(v, false, "new", now)
 	require.False(t, member.Unchanged)

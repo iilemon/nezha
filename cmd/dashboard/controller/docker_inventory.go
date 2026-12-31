@@ -112,7 +112,7 @@ func adminPage(v model.DockerInventory, admin bool, version string, now time.Tim
 	}
 	v.ServerTime = now.Unix()
 	if version == v.Version {
-		v.Containers, v.Changes, v.Unchanged = nil, nil, true
+		v.Containers, v.Unchanged = nil, true
 	}
 	return v
 }
@@ -120,9 +120,9 @@ func adminPage(v model.DockerInventory, admin bool, version string, now time.Tim
 func registerDocker(auth, optionalAuth *gin.RouterGroup, patForbidden gin.HandlerFunc) {
 	auth.POST("/server/:id/containers/control", patForbidden, commonHandler(controlDocker))
 	auth.PATCH("/docker/visibility", patForbidden, commonHandler(setDockerVisibility))
-	optionalAuth.GET("/server/:id/containers/tab", patForbidden, dockerRead(getUserContainers))
-	auth.GET("/docker/containers", patForbidden, dockerRead(dockerFleet))
-	auth.GET("/server/:id/containers", patForbidden, dockerRead(getDockerInventory))
+	optionalAuth.GET("/server/:id/containers/tab", patForbidden, commonHandler(getUserContainers))
+	auth.GET("/docker/containers", patForbidden, commonHandler(dockerFleet))
+	auth.GET("/server/:id/containers", patForbidden, commonHandler(getDockerInventory))
 }
 
 func dockerAlertAdmin(c *gin.Context) bool {

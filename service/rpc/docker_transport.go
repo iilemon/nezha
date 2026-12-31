@@ -13,8 +13,7 @@ import (
 	"google.golang.org/grpc/peer"
 )
 
-const dockerCapability = "nezha-docker-discovery"
-const dockerDeltaCapability = "nezha-docker-delta"
+const dockerCapability = "nezha-docker"
 const dockerReportV2 = 0x444f4302
 
 // Require an unambiguous handshake on both registration and task stream.
@@ -24,14 +23,14 @@ func dockerFeature(ctx context.Context, key, version string) bool {
 }
 
 func dockerNegotiated(ctx context.Context) bool {
-	return singleton.Conf != nil && dockerFeature(ctx, dockerCapability, "1") && dockerFeature(ctx, dockerDeltaCapability, "2") && dockerFeature(ctx, "nezha-docker-keys", "1")
+	return singleton.Conf != nil && dockerFeature(ctx, dockerCapability, "1")
 }
 
 func dockerHeader(ctx context.Context) metadata.MD {
 	if !dockerNegotiated(ctx) {
 		return nil
 	}
-	return metadata.Pairs(dockerCapability, "1", dockerDeltaCapability, "2", "nezha-docker-keys", "1", "nezha-docker-control", "1")
+	return metadata.Pairs(dockerCapability, "1", "nezha-docker-control", "1")
 }
 
 func offerDocker(c context.Context) {

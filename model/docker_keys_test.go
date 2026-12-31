@@ -18,7 +18,7 @@ func TestNegotiatedDockerRows(t *testing.T) {
 	}
 	send(1, full)
 	require.Equal(t, "ready", snap.Status)
-	require.Contains(t, string(snap.Containers[0].Ports), "PublicPort")
+	require.Contains(t, string(snap.Containers[0].Ports), `"u":8080`)
 	send(2, `{"j":{"`+id+`":{"n":"app","s":"running","h":"unhealthy"}}}`)
 	require.Equal(t, "unhealthy", snap.Containers[0].Health)
 	send(4, `{"d":["`+id+`"]}`)

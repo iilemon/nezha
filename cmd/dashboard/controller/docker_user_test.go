@@ -34,7 +34,7 @@ func TestDockerUserTab(t *testing.T) {
 }
 
 func TestDockerUserProjection(t *testing.T) {
-	v := model.DockerInventory{Status: "ready", Version: "v1", UpdatedAt: 10, Containers: []model.DockerContainer{{ID: "one", Created: 1, Started: 2, Image: "example", Name: "test"}}, Changes: []model.DockerChange{{ID: "private"}}}
+	v := model.DockerInventory{Status: "ready", Version: "v1", UpdatedAt: 10, Containers: []model.DockerContainer{{ID: "one", Created: 1, Started: 2, Image: "example", Name: "test"}}}
 	probe := userSnapshot(v, true, "")
 	require.Nil(t, probe.Containers)
 	require.Empty(t, probe.Version)
@@ -45,7 +45,6 @@ func TestDockerUserProjection(t *testing.T) {
 	require.Nil(t, same.Containers)
 	view := userSnapshot(v, false, "old")
 	require.Positive(t, view.ServerTime)
-	require.Nil(t, view.Changes)
 	require.EqualValues(t, 2, view.Containers[0].Started)
 
 	for _, status := range []string{"offline", "stale", "error", "unavailable"} {
