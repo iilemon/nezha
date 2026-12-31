@@ -78,24 +78,10 @@ func dockerObservation(s *model.Server, now time.Time) model.DockerInventory {
 	return s.DockerInventory(now)
 }
 
-// A rule and both allocation passes use the same immutable observation.
-// This index is local to a single tick, never a second inventory cache.
 type dockerSample struct {
-	server      *model.Server
-	view        *model.DockerInventory
-	used, slots int
-}
-
-func (s *dockerSample) matches(p *model.DockerCondition, visit func(string, model.DockerContainer)) {
-	if p.Kind == "engine" {
-		visit("", model.DockerContainer{})
-	} else if s.view.Status == "ready" {
-		for _, r := range s.view.Containers {
-			if (p.Name == "" || p.Name == r.Name) && (p.Image == "" || p.Image == r.Image) {
-				visit(r.Name, r)
-			}
-		}
-	}
+	server *model.Server
+	view   *model.DockerInventory
+	rows   []model.DockerContainer
 }
 
 func (m *dockerMonitor) tick(rules []*model.AlertRule, now time.Time) dockerCoverage {
@@ -107,7 +93,8 @@ func (m *dockerMonitor) tick(rules []*model.AlertRule, now time.Time) dockerCove
 	observedAt := time.Now()
 	views := make(map[*model.Server]*model.DockerInventory)
 	scans := make(map[*model.AlertRule]*dockerSample, len(rules))
-	potential := 0
+	queue := make([]*model.AlertRule, 0, len(rules))
+	var engine [1]model.DockerContainer
 	for _, a := range rules {
 		id := a.DockerTarget()
 		if id == 0 {
@@ -121,74 +108,59 @@ func (m *dockerMonitor) tick(rules []*model.AlertRule, now time.Time) dockerCove
 			view := dockerObservation(server, observedAt)
 			views[server] = &view
 		}
-		// Avoid a separate count/sort pass when even the unfiltered rows fit.
-		slots := max(1, len(views[server].Containers))
-		scans[a] = &dockerSample{server: server, view: views[server], slots: slots}
-		potential += slots
+		s := &dockerSample{server: server, view: views[server]}
+		scans[a] = s
+		if a.Rules[0].Docker.Kind == "engine" {
+			s.rows = engine[:]
+		} else if s.view.Status == "ready" {
+			s.rows = s.view.Containers
+		}
+		queue = append(queue, a)
 	}
 	for k, w := range m.watches {
-		if s := scans[k.rule]; s != nil {
-			s.used++
-		} else {
+		if scans[k.rule] == nil {
 			if w.cancel != nil {
 				w.cancel()
 			}
 			delete(m.watches, k)
 		}
 	}
-	// Share remaining capacity by actual demand. Incidents are never evicted.
-	free := dockerWatchLimit - len(m.watches)
-	if potential > free {
-		order := make([]*model.AlertRule, 0, len(scans))
-		for _, a := range rules {
-			s := scans[a]
-			if s == nil {
-				continue
-			}
-			order = append(order, a)
-			s.slots = 0
-			s.matches(a.Rules[0].Docker, func(name string, _ model.DockerContainer) {
-				if m.watches[dockerWatchKey{a, name}] == nil {
-					s.slots++
+	// Admit one new container per rule per round. Each row is scanned once,
+	// and existing incidents stay tracked even when the budget is full.
+	for len(queue) > 0 {
+		next := queue[:0]
+		for _, a := range queue {
+			s, p := scans[a], a.Rules[0].Docker
+			skipped := 0
+			for len(s.rows) > 0 {
+				r := s.rows[0]
+				s.rows = s.rows[1:]
+				if p.Name != "" && p.Name != r.Name || p.Image != "" && p.Image != r.Image {
+					continue
 				}
-			})
-		}
-		slices.SortStableFunc(order, func(a, b *model.AlertRule) int { return scans[a].slots - scans[b].slots })
-		for i, a := range order {
-			s := scans[a]
-			remaining := len(order) - i
-			s.slots = min(s.slots, (free+remaining-1)/remaining)
-			free -= s.slots
-		}
-	}
-	for _, a := range rules {
-		s := scans[a]
-		if s == nil {
-			continue
-		}
-		skipped := 0
-		s.matches(a.Rules[0].Docker, func(name string, r model.DockerContainer) {
-			k := dockerWatchKey{a, name}
-			w := m.watches[k]
-			if w == nil {
-				if s.slots == 0 || len(m.watches) >= dockerWatchLimit {
+				k := dockerWatchKey{a, r.Name}
+				if w := m.watches[k]; w != nil {
+					m.visit(s, k, w, r, now)
+					continue
+				}
+				if len(m.watches) >= dockerWatchLimit {
 					skipped++
-					return
+					continue
 				}
-				s.slots--
-				s.used++
-				w = &dockerWatch{}
+				w := &dockerWatch{}
 				m.watches[k] = w
+				m.visit(s, k, w, r, now)
+				if len(s.rows) > 0 {
+					next = append(next, a)
+				}
+				break
 			}
-			m.visit(s, k, w, r, now)
-		})
-		if skipped > 0 {
-			coverage.skipped += skipped
-			coverage.limited++
-			if !now.Before(m.nextWarning) && coverage.limited <= 8 {
-				log.Printf("NEZHA>> Docker alert coverage limited: rule=%d server=%d tracked=%d skipped=%d", a.ID, s.server.ID, s.used, skipped)
+			if skipped > 0 {
+				coverage.skipped += skipped
+				coverage.limited++
 			}
 		}
+		queue = next
 	}
 	// Unvisited objects are the difference. No per-rule copy of every name.
 	for k, w := range m.watches {

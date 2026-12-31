@@ -47,10 +47,8 @@ func TestDockerControlInFlight(t *testing.T) {
 					op.Revision, op.YAML = revision, strings.Repeat("x", 65536)
 				}
 			} else {
-				op.Token = strings.Repeat("b", 32)
-				operations.Lock()
-				operations.plans[s.ID] = dockerTicket{op.Token, op.digest("login"), 5, 8, ServerControlEpoch(7), s.DockerInventory(now).Session, now.Add(time.Minute)}
-				operations.Unlock()
+				require.False(t, op.valid(), "a stale preview must not execute")
+				op.Confirm = op.Name
 				defer clearPause(7, "app")
 			}
 			type outcome struct {
@@ -69,6 +67,8 @@ func TestDockerControlInFlight(t *testing.T) {
 			case task := <-stream.tasks:
 				require.NoError(t, json.Unmarshal([]byte(task.Data), &req))
 				require.Equal(t, op.File, req.File)
+				require.Empty(t, req.Confirm)
+				require.Empty(t, req.Token)
 			case <-ctx.Done():
 				t.Fatal("task not dispatched")
 			}
