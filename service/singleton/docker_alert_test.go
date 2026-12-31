@@ -25,83 +25,64 @@ func TestDockerWindows(t *testing.T) {
 			rule := &model.Rule{Docker: &model.DockerCondition{Kind: tt.kind, Count: 3}, Duration: uint64(tt.duration)}
 			v := model.DockerInventory{Session: "s", Status: "ready", EventEpoch: 1}
 			r := model.DockerContainer{ID: "a", State: "running", Health: "healthy"}
+			observe := func(sec int) (bool, bool) {
+				return w.observe(rule, v, r, time.Unix(1000+int64(sec), 0))
+			}
 			sample := func(sec int) bool {
-				known, bad := w.observe(rule, v, r, time.Unix(1000+int64(sec), 0))
+				known, bad := observe(sec)
 				return known && bad
 			}
-			if sample(-1) {
-				t.Fatal("baseline")
-			}
+			require.False(t, sample(-1), "baseline")
 			switch tt.kind {
 			case "restart":
 				r.State = "restarting"
 				r.Restarts = "999 1000"
-				if sample(0) {
-					t.Fatal("two")
-				}
+				require.False(t, sample(0), "two")
 				r.Restarts = "998 999 1000"
-				if !sample(0) {
-					t.Fatal("three")
-				}
+				require.True(t, sample(0), "three")
 				for i := 1; i <= 300; i++ {
 					sample(i)
 				}
 				r.State = "running"
-				if ok, bad := w.observe(rule, v, r, time.Unix(1301, 0)); !ok || bad {
-					t.Fatal("restart expiry")
-				}
+				known, bad := observe(301)
+				require.True(t, known && !bad, "restart expiry")
 				v.EventEpoch = 0
-				if ok, _ := w.observe(rule, v, r, time.Unix(1302, 0)); ok {
-					t.Fatal("legacy restart recovery")
-				}
-				v.EventEpoch = 1
-				v.Polling = true
-				if ok, _ := w.observe(rule, v, r, time.Unix(1302, 0)); ok {
-					t.Fatal("polling")
-				}
+				known, _ = observe(302)
+				require.False(t, known, "missing epoch")
+				v.EventEpoch, v.Polling = 1, true
+				known, _ = observe(302)
+				require.False(t, known, "polling")
 				return
 			case "engine":
 				v.Status = "error"
-				if sample(0) {
-					t.Fatal("proxy")
-				}
+				require.False(t, sample(0), "proxy")
 				v.EngineDown = true
 			case "missing":
 				r = model.DockerContainer{}
 			case "stopped":
 				r.State = "exited"
-				if sample(0) {
-					t.Fatal("normal")
-				}
+				require.False(t, sample(0), "normal")
 				r.Crash = true
 			case "unhealthy":
 				r.Health = ""
-				if sample(0) {
-					t.Fatal("unknown")
-				}
+				require.False(t, sample(0), "unknown")
 				r.Health = "unhealthy"
 			}
 			for i := 0; i < tt.duration; i++ {
-				if sample(i) {
-					t.Fatal("premature", i)
-				}
+				require.False(t, sample(i), "premature at %d", i)
 			}
-			if !sample(tt.duration) {
-				t.Fatal("boundary")
-			}
+			require.True(t, sample(tt.duration), "boundary")
 			w.active = true
 			for _, status := range []string{"offline", "pending", "stale", "error"} {
 				v.Status = status
 				v.EngineDown = false
-				if known, _ := w.observe(rule, v, r, time.Unix(int64(1001+tt.duration), 0)); known || !w.active {
-					t.Fatal("false recovery", status)
-				}
+				known, _ := observe(tt.duration + 1)
+				require.True(t, !known && w.active, "false recovery: %s", status)
 			}
 			v.Status = "ready"
 			r = model.DockerContainer{ID: "b", State: "running", Health: "healthy"}
-			if ok, bad := w.observe(rule, v, r, time.Unix(int64(1002+tt.duration), 0)); !ok || bad {
-				t.Fatal("replacement")
-			}
+			known, bad := observe(tt.duration + 2)
+			require.True(t, known && !bad, "replacement")
 		})
 	}
 }
@@ -164,23 +145,22 @@ func TestDockerCoverageFairAndBounded(t *testing.T) {
 	require.Zero(t, coverage.skipped)
 	require.NotNil(t, m.watches[dockerWatchKey{rules[0], "newname"}])
 	require.Len(t, m.watches, 7*513)
-	// One broad rule can use spare slots from low-demand rules.
-	m = dockerMonitor{}
-	for _, a := range rules[1:] {
-		a.Rules[0].Docker.Name = "app001"
+	// Narrow or unmatched rules must leave spare slots to broad rules.
+	for i, filter := range []struct {
+		name, image string
+		total       int
+	}{
+		{"app001", "", 512 + 8}, {"", "other", 512},
+	} {
+		m = dockerMonitor{}
+		for _, a := range rules[1:] {
+			d := a.Rules[0].Docker
+			d.Name, d.Image = filter.name, filter.image
+		}
+		coverage = m.tick(rules, now.Add(time.Duration(9+3*i)*time.Second))
+		require.Zero(t, coverage.skipped)
+		require.Len(t, m.watches, filter.total)
 	}
-	coverage = m.tick(rules, now.Add(9*time.Second))
-	require.Zero(t, coverage.skipped)
-	require.Len(t, m.watches, 512+8)
-	// Filters with no matches must not strand capacity either.
-	m = dockerMonitor{}
-	for _, a := range rules[1:] {
-		a.Rules[0].Docker.Name = ""
-		a.Rules[0].Docker.Image = "other"
-	}
-	coverage = m.tick(rules, now.Add(12*time.Second))
-	require.Zero(t, coverage.skipped)
-	require.Len(t, m.watches, 512)
 	// Remove the rule owner's permissions while the inventory is still live.
 	UserLock.Lock()
 	UserInfoMap[5] = model.UserInfo{Role: model.RoleMember}
@@ -266,12 +246,10 @@ func TestDockerPartialRecovery(t *testing.T) {
 }
 func TestDockerAlertDeliveryGuard(t *testing.T) {
 	ctx := context.WithValue(context.Background(), dockerDeliveryKey{}, dockerDelivery{guard: func() bool { return false }})
-	if dockerDeliveryFrom(ctx).allowed() || !dockerDeliveryFrom(context.Background()).allowed() {
-		t.Fatal("guard")
-	}
-	if notificationRetryDelay(0) != 30*time.Second || notificationRetryDelay(time.Hour) != 15*time.Minute {
-		t.Fatal("backoff")
-	}
+	require.False(t, dockerDeliveryFrom(ctx).allowed())
+	require.True(t, dockerDeliveryFrom(context.Background()).allowed())
+	require.Equal(t, 30*time.Second, notificationRetryDelay(0))
+	require.Equal(t, 15*time.Minute, notificationRetryDelay(time.Hour))
 }
 
 func TestDockerAlertBackoffAndRecovery(t *testing.T) {
@@ -287,50 +265,37 @@ func TestDockerAlertBackoffAndRecovery(t *testing.T) {
 		w.result <- ok
 		m.transition(k, w, nil, true, sent, at)
 	}
-	sample(true, false, now)
-	if w.active || w.retry != now.Add(30*time.Second) {
-		t.Fatal("initial failure")
-	}
-	sample(true, false, now.Add(30*time.Second))
-	if w.active || w.retry != now.Add(90*time.Second) {
-		t.Fatal("retry")
+	for _, attempt := range []struct{ at, retry time.Duration }{{0, 30}, {30, 90}} {
+		sample(true, false, now.Add(attempt.at*time.Second))
+		require.False(t, w.active)
+		require.Equal(t, now.Add(attempt.retry*time.Second), w.retry)
 	}
 	sample(true, true, now.Add(90*time.Second))
-	if !w.active || w.backoff != 0 {
-		t.Fatal("incident")
-	}
+	require.True(t, w.active)
+	require.Zero(t, w.backoff)
 	m.transition(k, w, nil, false, false, now.Add(93*time.Second))
-	if !w.active {
-		t.Fatal("unknown resolved")
-	}
+	require.True(t, w.active, "unknown resolved")
 	sample(false, true, now.Add(96*time.Second))
-	if w.active {
-		t.Fatal("recovery")
-	}
+	require.False(t, w.active, "recovery")
 }
 
 func TestDockerPlannedOperations(t *testing.T) {
 	const id = 77777
 	defer func() { operations.Lock(); delete(operations.pauses, id); operations.Unlock() }()
 	pauseDocker(id, "api", false)
-	if paused, deleted := pausedDocker(id, "api", time.Now()); !paused || deleted {
-		t.Fatal("maintenance")
-	}
-	if paused, _ := pausedDocker(id, "worker", time.Now()); paused {
-		t.Fatal("neighbor")
-	}
-	if paused, _ := pausedDocker(id+1, "api", time.Now()); paused {
-		t.Fatal("other server")
-	}
-	if paused, _ := pausedDocker(id, "api", time.Now().Add(time.Minute)); paused {
-		t.Fatal("unbounded")
-	}
+	now := time.Now()
+	paused, deleted := pausedDocker(id, "api", now)
+	require.True(t, paused && !deleted, "maintenance")
+	paused, _ = pausedDocker(id, "worker", now)
+	require.False(t, paused, "neighbor")
+	paused, _ = pausedDocker(id+1, "api", now)
+	require.False(t, paused, "other server")
+	paused, _ = pausedDocker(id, "api", now.Add(time.Minute))
+	require.False(t, paused, "unbounded")
 	pauseDocker(id, "api", true)
-	if _, deleted := pausedDocker(id, "api", time.Now()); !deleted {
-		t.Fatal("planned deletion")
-	}
+	paused, deleted = pausedDocker(id, "api", time.Now())
+	require.True(t, paused && deleted, "planned deletion")
 	clearPause(id, "api")
-	if paused, _ := pausedDocker(id, "api", time.Now()); paused {
-		t.Fatal("refused action")
-	}
+	paused, _ = pausedDocker(id, "api", time.Now())
+	require.False(t, paused, "refused action")
 }

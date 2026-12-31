@@ -31,25 +31,20 @@ func TestDockerFleetScopeAndCursor(t *testing.T) {
 		c, _ := gin.CreateTestContext(httptest.NewRecorder())
 		c.Request = httptest.NewRequest("GET", "/api/v1/docker/containers"+path, nil)
 		c.Request.Header.Set("X-Nezha-Inventory", "2:spoof")
-		u := &model.User{}
-		u.ID = uid
-		u.Role = model.RoleMember
+		u := &model.User{Common: model.Common{ID: uid}, Role: model.RoleMember}
 		if admin {
 			u.Role = model.RoleAdmin
 		}
 		c.Set(model.CtxKeyAuthorizedUser, u)
 		return dockerFleet(c)
 	}
-	r, err := read("", 7, false)
-	require.NoError(t, err)
-	require.False(t, r.Disabled)
-
-	_, err = read("", 0, false)
+	_, err := read("", 0, false)
 	require.Error(t, err)
 	_, err = read("?after=-1", 7, false)
 	require.Error(t, err)
-	r, err = read("", 7, false)
+	r, err := read("", 7, false)
 	require.NoError(t, err)
+	require.False(t, r.Disabled)
 	require.Len(t, r.Nodes, 32)
 	require.EqualValues(t, 33, r.Next)
 	for _, s := range r.Nodes {

@@ -2,7 +2,7 @@ package model
 
 import (
 	"encoding/json"
-	"strings"
+	"github.com/stretchr/testify/require"
 	"testing"
 )
 
@@ -10,24 +10,20 @@ func TestDockerAlertBoundaries(t *testing.T) {
 	r := &Rule{Type: "docker", Cover: 1, Duration: 60, Ignore: map[uint64]bool{1: true}, Docker: &DockerCondition{Kind: "stopped"}}
 	a := AlertRule{Rules: []*Rule{r}, NotificationGroupID: 1, TriggerMode: 1}
 	a.UserID = 1
-	if a.DockerTarget() != 1 || a.IsSafeToEvaluate() {
-		t.Fatal("routing")
-	}
+	require.EqualValues(t, 1, a.DockerTarget())
+	require.False(t, a.IsSafeToEvaluate())
 	a.FailTriggerTasks = []uint64{3}
-	if a.DockerTarget() != 0 {
-		t.Fatal("task")
-	}
+	require.Zero(t, a.DockerTarget())
 	a.FailTriggerTasks = nil
 	r.Docker.Kind = "invalid"
-	if a.DockerTarget() != 0 {
-		t.Fatal("kind")
-	}
+	require.Zero(t, a.DockerTarget())
 	var c DockerContainer
-	if json.Unmarshal([]byte(`{"crash":true,"restarts":"1 2","name":"web"}`), &c) != nil || !c.Crash || c.Restarts == "" || c.Name != "web" {
-		t.Fatal("decode")
-	}
-	raw, _ := json.Marshal(c)
-	if strings.Contains(string(raw), "crash") || strings.Contains(string(raw), "restarts") {
-		t.Fatal("leak")
-	}
+	require.NoError(t, json.Unmarshal([]byte(`{"crash":true,"restarts":"1 2","name":"web"}`), &c))
+	require.True(t, c.Crash)
+	require.Equal(t, "1 2", c.Restarts)
+	require.Equal(t, "web", c.Name)
+	raw, err := json.Marshal(c)
+	require.NoError(t, err)
+	require.NotContains(t, string(raw), "crash")
+	require.NotContains(t, string(raw), "restarts")
 }

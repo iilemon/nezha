@@ -8,26 +8,11 @@ import (
 	"github.com/nezhahq/nezha/model"
 	pb "github.com/nezhahq/nezha/proto"
 	"github.com/nezhahq/nezha/service/singleton"
+	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/metadata"
 )
 
 func TestDockerProtocolIsolation(t *testing.T) {
-	old := singleton.Conf
-	defer func() { singleton.Conf = old }()
-	singleton.Conf = &singleton.ConfigClass{Config: &model.Config{}}
-	v := metadata.Pairs(dockerCapability, "1", dockerDeltaCapability, "2")
-	ctx := metadata.NewIncomingContext(t.Context(), v)
-
-	if !dockerNegotiated(ctx) {
-		t.Fatal("lost negotiation")
-	}
-	if dockerNegotiated(t.Context()) {
-		t.Fatal("native peer")
-	}
-	v.Append(dockerCapability, "1")
-	if dockerNegotiated(metadata.NewIncomingContext(t.Context(), v)) {
-		t.Fatal("ambiguous request")
-	}
 	seen := map[uint64]bool{}
 	if model.IsMCPRPCResult(model.TaskTypeKeepalive) || model.IsServiceSentinelNeeded(model.TaskTypeKeepalive) {
 		t.Fatal("native heartbeat was claimed by another dispatcher")
@@ -37,15 +22,14 @@ func TestDockerProtocolIsolation(t *testing.T) {
 			t.Fatalf("upstream collision: %d", kind)
 		}
 		seen[kind] = true
+		dockerProtocol(false).observe(nil, nil, &pb.TaskResult{Type: kind})
 	}
-	dockerProtocol(false).observe(nil, nil, &pb.TaskResult{Type: singleton.DockerControlType})
-	for _, kind := range []uint64{model.TaskTypeCommand, model.TaskTypeExec, model.TaskTypeHTTPGet, 999, 0x444f4301} {
+	for _, kind := range []uint64{model.TaskTypeCommand, model.TaskTypeExec, model.TaskTypeHTTPGet, 999} {
 		// No model access is allowed on unrecognized/native tasks.
 		for _, proto := range []dockerProtocol{false, true} {
 			proto.observe(nil, nil, &pb.TaskResult{Type: kind})
 		}
 	}
-	dockerProtocol(false).observe(nil, nil, &pb.TaskResult{Type: dockerReportV2})
 }
 
 type dockerTaskStream struct {
@@ -59,6 +43,7 @@ func TestDockerIndependentNegotiation(t *testing.T) {
 	old := singleton.Conf
 	defer func() { singleton.Conf = old }()
 	singleton.Conf = &singleton.ConfigClass{Config: &model.Config{}}
+	require.False(t, dockerNegotiated(t.Context()), "native peer")
 	node := new(model.Server)
 	model.InitServer(node)
 	for _, tt := range []struct {
@@ -73,6 +58,7 @@ func TestDockerIndependentNegotiation(t *testing.T) {
 		{"reconnected", []string{dockerDeltaCapability, "2"}, true, false, false},
 		{"duplicate-control", []string{dockerDeltaCapability, "2", "nezha-docker-control", "1", "nezha-docker-control", "1", "nezha-docker-keys", "1"}, true, false, true},
 		{"unsupported-keys", []string{dockerDeltaCapability, "2", "nezha-docker-keys", "9", "nezha-docker-control", "1"}, true, true, false},
+		{"duplicate-discovery", []string{dockerCapability, "1", dockerDeltaCapability, "2"}, false, false, false},
 		{"duplicate-delta", []string{dockerDeltaCapability, "2", dockerDeltaCapability, "2"}, false, false, false},
 		{"unknown-delta", []string{dockerDeltaCapability, "3", "nezha-docker-control", "1"}, false, false, false},
 	} {
@@ -80,14 +66,12 @@ func TestDockerIndependentNegotiation(t *testing.T) {
 			md := metadata.Pairs(append([]string{dockerCapability, "1"}, tt.extra...)...)
 			ctx := metadata.NewIncomingContext(t.Context(), md)
 			header := dockerHeader(ctx)
-			if (len(header.Get("nezha-docker-keys")) > 0) != tt.short {
-				t.Fatal(header)
-			}
+			require.Equal(t, bool(tt.protocol), dockerNegotiated(ctx))
+			require.Equal(t, tt.short, len(header.Get("nezha-docker-keys")) > 0)
 			stream := &dockerTaskStream{ctx: ctx}
 			node.SetTaskStream(stream)
-			if bindDocker(node, stream) != tt.protocol || node.DockerInventory(time.Now()).Manage != tt.manage {
-				t.Fatal("unexpected capability")
-			}
+			require.Equal(t, tt.protocol, bindDocker(node, stream))
+			require.Equal(t, tt.manage, node.DockerInventory(time.Now()).Manage)
 			if !tt.protocol {
 				tt.protocol.observe(node, stream, &pb.TaskResult{Type: dockerReportV2, Id: 1, Successful: true, Data: `{"full":[]}`})
 				if len(header) != 0 || node.DockerInventory(time.Now()).Status != "unavailable" || node.GetTaskStream() != stream {

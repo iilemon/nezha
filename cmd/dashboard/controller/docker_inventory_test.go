@@ -11,13 +11,18 @@ import (
 	"github.com/nezhahq/nezha/model"
 )
 
+func dockerReadContext(id, suffix string) *gin.Context {
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest("GET", "/api/v1/server/"+id+"/containers"+suffix, nil)
+	c.Params = gin.Params{{Key: "id", Value: id}}
+	return c
+}
+
 func TestDockerInventoryPermissions(t *testing.T) {
 	cleanup, owner := setupMCPTest(t)
 	defer cleanup()
 	read := func(id string, user *model.User) (*model.DockerInventory, error) {
-		c, _ := gin.CreateTestContext(httptest.NewRecorder())
-		c.Request = httptest.NewRequest("GET", "/api/v1/server/"+id+"/containers", nil)
-		c.Params = gin.Params{{Key: "id", Value: id}}
+		c := dockerReadContext(id, "")
 		if user != nil {
 			c.Set(model.CtxKeyAuthorizedUser, user)
 		}
@@ -27,17 +32,13 @@ func TestDockerInventoryPermissions(t *testing.T) {
 	}
 	alice := &model.User{Common: model.Common{ID: owner}, Role: model.RoleMember}
 	bob := &model.User{Common: model.Common{ID: 200}, Role: model.RoleMember}
-	result, err := read("7", alice)
-	require.NoError(t, err)
-	require.Equal(t, "offline", result.Status)
-
-	_, err = read("7", nil)
+	_, err := read("7", nil)
 	require.Error(t, err)
 	_, foreign := read("7", bob)
 	_, unknown := read("9999", bob)
 	require.Error(t, foreign)
 	require.EqualError(t, unknown, foreign.Error())
-	result, err = read("7", alice)
+	result, err := read("7", alice)
 	require.NoError(t, err)
 	require.Equal(t, "offline", result.Status)
 	bob.Role = model.RoleAdmin
@@ -61,9 +62,7 @@ func TestDockerInventoryRejectsPAT(t *testing.T) {
 func TestDockerReadIdentity(t *testing.T) {
 	cleanup, uid := setupMCPTest(t)
 	defer cleanup()
-	c, _ := gin.CreateTestContext(httptest.NewRecorder())
-	c.Request = httptest.NewRequest("GET", "/?probe=1", nil)
-	c.Params = gin.Params{{Key: "id", Value: "7"}}
+	c := dockerReadContext("7", "/tab?probe=1")
 	c.Request.Header.Set("X-Nezha-User", "0")
 	for _, invalid := range []any{(*model.User)(nil), &model.User{}, "not-a-user"} {
 		c.Set(model.CtxKeyAuthorizedUser, invalid)

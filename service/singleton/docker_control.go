@@ -36,6 +36,7 @@ type DockerReply struct {
 	Before  string `json:"before,omitempty"`
 	After   string `json:"after,omitempty"`
 	Compose bool   `json:"compose,omitempty"`
+	Reason  string `json:"reason,omitempty"`
 }
 
 type pendingDocker struct {
@@ -195,6 +196,8 @@ func ControlDocker(ctx context.Context, id, user uint64, op DockerOperation) (*D
 		}
 		defer rel()
 		r.Request = ""
+		reason := r.Reason
+		r.Reason = ""
 		switch r.Code {
 		case "preview":
 			if confirm || len(r.Token) != 32 || len(r.Before) > 24 || len(r.After) > 24 || !safeValue.MatchString(r.Before+r.After+r.Token) {
@@ -212,6 +215,12 @@ func ControlDocker(ctx context.Context, id, user uint64, op DockerOperation) (*D
 			}
 			if r.Code == "done" && confirm && op.Action == "delete" {
 				pauseDocker(id, op.Name, true)
+			}
+			if r.Code == "refused" && !confirm {
+				switch reason {
+				case "compose_labels", "compose_multiple", "compose_path", "compose_mismatch", "compose_yaml", "compose_variable", "compose_unsafe":
+					return &DockerReply{Code: r.Code, Reason: reason}, nil
+				}
 			}
 			return &DockerReply{Code: r.Code}, nil
 		}

@@ -1,12 +1,10 @@
 package controller
 
 import (
-	"net/http/httptest"
 	"strconv"
 	"testing"
 	"time"
 
-	"github.com/gin-gonic/gin"
 	"github.com/nezhahq/nezha/model"
 	"github.com/nezhahq/nezha/service/singleton"
 	"github.com/stretchr/testify/require"
@@ -15,9 +13,7 @@ import (
 func TestDockerUserTab(t *testing.T) {
 	cleanup, owner := setupMCPTest(t)
 	defer cleanup()
-	c, _ := gin.CreateTestContext(httptest.NewRecorder())
-	c.Request = httptest.NewRequest("GET", "/api/v1/server/7/containers/tab?probe=1", nil)
-	c.Params = gin.Params{{Key: "id", Value: "7"}}
+	c := dockerReadContext("7", "/tab?probe=1")
 	_, err := getUserContainers(c)
 	require.Error(t, err)
 	c.Set(model.CtxKeyAuthorizedUser, &model.User{Common: model.Common{ID: owner}, Role: model.RoleMember})
@@ -37,6 +33,7 @@ func TestDockerUserTab(t *testing.T) {
 	_, err = getUserContainers(c)
 	require.Error(t, err)
 }
+
 func TestDockerUserProjection(t *testing.T) {
 	v := model.DockerInventory{Status: "ready", Version: "v1", UpdatedAt: 10, Containers: []model.DockerContainer{{ID: "one", Created: 1, Started: 2, Image: "example", Name: "test"}}, Changes: []model.DockerChange{{ID: "private"}}}
 	probe := userSnapshot(v, true, "")
@@ -99,10 +96,8 @@ func TestDockerPublicAccess(t *testing.T) {
 	cleanup, _ := setupMCPTest(t)
 	defer cleanup()
 	node, _ := singleton.ServerShared.Get(7)
-	c, _ := gin.CreateTestContext(httptest.NewRecorder())
-	c.Request = httptest.NewRequest("GET", "/api/v1/server/7/containers/tab?patch=1&version=spoof", nil)
+	c := dockerReadContext("7", "/tab?patch=1&version=spoof")
 	c.Request.Header.Set("X-Nezha-User", "0")
-	c.Params = gin.Params{{Key: "id", Value: "7"}}
 	require.Equal(t, "hidden", visibility(model.ConfigDashboard{}))
 	singleton.Conf.DockerVisibility = "authorized"
 	require.Equal(t, "authorized", visibility(singleton.Conf.ConfigDashboard))

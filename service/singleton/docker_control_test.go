@@ -13,7 +13,9 @@ import (
 )
 
 func TestDockerControlInFlight(t *testing.T) {
-	for _, scenario := range []string{"metadata", "owner", "epoch", "demoted", "stream", "timeout"} {
+	scenarios := []string{"metadata", "owner", "epoch", "demoted", "stream", "timeout", "confirmed-refusal", "private-reason"}
+	reasons := []string{"compose_labels", "compose_multiple", "compose_path", "compose_mismatch", "compose_yaml", "compose_variable", "compose_unsafe"}
+	for _, scenario := range append(scenarios, reasons...) {
 		t.Run(scenario, func(t *testing.T) {
 			transfer, cleanup := setupTransferFixture(t)
 			t.Cleanup(cleanup)
@@ -24,14 +26,20 @@ func TestDockerControlInFlight(t *testing.T) {
 			s.SetTaskStream(stream)
 			s.EnableDockerStream(stream, true, false)
 			replaceServerSharedForSecurityTest(t, s)
-			op := DockerOperation{ID: strings.Repeat("a", 64), Name: "app", Action: "restart", Token: strings.Repeat("b", 32)}
+			op := DockerOperation{ID: strings.Repeat("a", 64), Name: "app", Action: "restart"}
+			preview := strings.HasPrefix(scenario, "compose_") || scenario == "private-reason"
 			now := time.Now()
-			data := `{"full":[{"id":"` + op.ID + `","name":"app","image":"repo","state":"running"}]}`
+			data := `{"full":[{"id":"` + op.ID + `","name":"app","image":"repo","state":"running","compose":true}]}`
 			s.ReceiveDocker(stream, &pb.TaskResult{Successful: true, Id: 1, Type: 0x444f4302, Data: data}, now)
-			operations.Lock()
-			operations.plans[s.ID] = dockerTicket{op, 5, 8, ServerControlEpoch(7), s.DockerInventory(now).Session, now.Add(time.Minute)}
-			operations.Unlock()
-			defer func() { clearPause(7, "app") }()
+			if preview {
+				op.Action, op.Value = "policy", "always"
+			} else {
+				op.Token = strings.Repeat("b", 32)
+				operations.Lock()
+				operations.plans[s.ID] = dockerTicket{op, 5, 8, ServerControlEpoch(7), s.DockerInventory(now).Session, now.Add(time.Minute)}
+				operations.Unlock()
+				defer clearPause(7, "app")
+			}
 			type outcome struct {
 				reply *DockerReply
 				err   error
@@ -72,12 +80,37 @@ func TestDockerControlInFlight(t *testing.T) {
 			}
 			if scenario != "timeout" {
 				DockerResult(s, `{"request":"stale","code":"refused"}`)
-				DockerResult(s, `{"request":"`+req.Request+`","code":"done"}`)
+				reply := DockerReply{Request: req.Request, Code: "done", Reason: "compose_path"}
+				if preview || scenario == "confirmed-refusal" {
+					reply.Code, reply.Token = "refused", strings.Repeat("a", 32)
+					if preview {
+						reply.Reason = scenario
+					}
+					if scenario == "private-reason" {
+						reply.Reason = "compose_path: /private/file.yml"
+					}
+				}
+				raw, err := json.Marshal(reply)
+				require.NoError(t, err)
+				DockerResult(s, string(raw))
 				if scenario == "stream" {
 					cancel()
 				}
 			}
 			result := <-done
+			if preview || scenario == "confirmed-refusal" {
+				want := &DockerReply{Code: "refused"}
+				if strings.HasPrefix(scenario, "compose_") {
+					want.Reason = scenario
+				}
+				require.NoError(t, result.err)
+				require.Equal(t, want, result.reply)
+				operations.Lock()
+				_, planned := operations.plans[s.ID]
+				operations.Unlock()
+				require.False(t, planned)
+				return
+			}
 			switch scenario {
 			case "metadata":
 				require.NoError(t, result.err)
@@ -86,7 +119,7 @@ func TestDockerControlInFlight(t *testing.T) {
 				require.NoError(t, result.err)
 				require.Equal(t, &DockerReply{Code: "uncertain"}, result.reply)
 			default:
-				require.NotEqual(t, &DockerReply{Code: "done"}, result.reply)
+				require.True(t, result.reply == nil || result.reply.Code != "done")
 			}
 		})
 	}
