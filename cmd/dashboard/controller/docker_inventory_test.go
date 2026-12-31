@@ -79,3 +79,22 @@ func TestDockerReadIdentity(t *testing.T) {
 	_, err = getDockerInventory(c)
 	require.Error(t, err)
 }
+
+func TestComposeTransport(t *testing.T) {
+	c := dockerReadContext("7", "")
+	r := c.Request
+	r.Host, r.RemoteAddr = "127.0.0.1:8008", "127.0.0.1:1009"
+	r.Header.Set("X-Nezha-User", "5")
+	require.True(t, composeTransport(c, 5))
+	require.False(t, composeTransport(c, 6))
+	r.Header.Set("X-Forwarded-Proto", "https")
+	require.False(t, composeTransport(c, 5))
+	r.Header.Del("X-Forwarded-Proto")
+	r.Host = "example.net"
+	require.False(t, composeTransport(c, 5))
+	r.Host, r.RemoteAddr = "[::1]", "192.0.2.1:1009"
+	require.False(t, composeTransport(c, 5))
+	c.Request = httptest.NewRequest("POST", "https://example.net/", nil)
+	c.Request.Header.Set("X-Nezha-User", "5")
+	require.True(t, composeTransport(c, 5))
+}

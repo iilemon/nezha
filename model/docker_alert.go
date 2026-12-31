@@ -1,40 +1,5 @@
 package model
 
-import "encoding/json"
-
-// Intern the two known values so unchanged rows remain comparable. Legacy
-// agents omit the field and cannot reliably distinguish Compose from Run.
-var dockerOrigins = [2]bool{false, true}
-
-// Evidence flows into the evaluator only. It is never part of a page or history.
-func (r *DockerContainer) UnmarshalJSON(raw []byte) error {
-	r.Compose = nil
-	type plain DockerContainer
-	v := struct {
-		*plain
-		Crash    bool
-		Restarts string
-	}{plain: (*plain)(r)}
-	if err := json.Unmarshal(raw, &v); err != nil {
-		return err
-	}
-	r.setEvidence(r.Compose, v.Crash, v.Restarts)
-	return nil
-}
-
-func (r *DockerContainer) setEvidence(compose *bool, crash bool, restarts string) {
-	r.Compose, r.Crash, r.Restarts = nil, crash, ""
-	if compose != nil {
-		r.Compose = &dockerOrigins[0]
-		if *compose {
-			r.Compose = &dockerOrigins[1]
-		}
-	}
-	if len(restarts) <= 192 {
-		r.Restarts = restarts
-	}
-}
-
 type DockerCondition struct {
 	Kind  string `json:"kind"`
 	Name  string `json:"name,omitempty"`

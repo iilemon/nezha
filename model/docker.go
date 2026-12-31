@@ -11,20 +11,18 @@ import (
 )
 
 type DockerContainer struct {
-	Compose   *bool       `json:"compose,omitempty"`
-	Crash     bool        `json:"-"`
-	Restarts  string      `json:"-"`
-	Mode      string      `json:"network_mode,omitempty"`
-	Ports     DockerPorts `json:"ports,omitempty"`
-	Network   string      `json:"network,omitempty"`
-	Published string      `json:"published,omitempty"`
-	Created   int64       `json:"created,omitempty"`
-	Started   int64       `json:"started,omitempty"`
-	ID        string      `json:"id"`
-	Name      string      `json:"name"`
-	Image     string      `json:"image"`
-	State     string      `json:"state"`
-	Health    string      `json:"health,omitempty"`
+	Compose  *bool       `json:"compose,omitempty"`
+	Crash    bool        `json:"-"`
+	Restarts string      `json:"-"`
+	Mode     string      `json:"network_mode,omitempty"`
+	Ports    DockerPorts `json:"ports,omitempty"`
+	Created  int64       `json:"created,omitempty"`
+	Started  int64       `json:"started,omitempty"`
+	ID       string      `json:"id"`
+	Name     string      `json:"name"`
+	Image    string      `json:"image"`
+	State    string      `json:"state"`
+	Health   string      `json:"health,omitempty"`
 }
 
 type DockerChange struct {
@@ -61,7 +59,6 @@ type dockerSnapshot struct {
 	DockerInventory
 	owner       uint64
 	lastAttempt time.Time
-	shortKeys   bool
 	seq         uint64
 	desynced    bool
 	scanLate    bool
@@ -69,11 +66,11 @@ type dockerSnapshot struct {
 	lastRequest time.Time
 }
 
-func (s *Server) EnableDockerStream(stream pb.NezhaService_RequestTaskServer, manage, shortKeys bool) {
+func (s *Server) EnableDockerStream(stream pb.NezhaService_RequestTaskServer, manage bool) {
 	if h := s.taskStream.Load(); h != nil && h.s == stream {
 		h.docker.Store(&dockerSnapshot{
 			DockerInventory: DockerInventory{Status: "pending", Manage: manage},
-			owner:           s.GetUserID(), shortKeys: shortKeys, lastAttempt: time.Now(),
+			owner:           s.GetUserID(), lastAttempt: time.Now(),
 		})
 	}
 }
@@ -110,7 +107,6 @@ func validateRows(rows []DockerContainer) []DockerContainer {
 	ids, names := map[string]bool{}, map[string]bool{}
 	size := 0
 	for i, r := range rows {
-		rows[i].Network, rows[i].Published = "", ""
 		if len(r.Mode) > 255 || !dockerName.MatchString(strings.TrimPrefix(r.Mode, "container:")) {
 			rows[i].Mode = ""
 		}

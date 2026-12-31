@@ -15,7 +15,7 @@ func TestDockerDeltaAndKeepalive(t *testing.T) {
 	InitServer(s)
 	stream := &raceProbeStream{}
 	s.SetTaskStream(stream)
-	s.EnableDockerStream(stream, false, false)
+	s.EnableDockerStream(stream, false)
 	now := time.Now()
 	send := func(seq uint64, p any) bool {
 		now = now.Add(time.Second)
@@ -28,9 +28,9 @@ func TestDockerDeltaAndKeepalive(t *testing.T) {
 		return s.ReceiveDocker(stream, &pb.TaskResult{Type: TaskTypeKeepalive, Data: value}, now)
 	}
 	view := func() DockerInventory { return s.DockerInventory(now) }
-	a := DockerContainer{ID: strings.Repeat("a", 64), Name: "one", Image: "repo:1", State: "running"}
-	b := DockerContainer{ID: strings.Repeat("b", 64), Name: "two", Image: "repo:1", State: "exited"}
-	full := map[string]any{"full": []DockerContainer{a}}
+	a := shortDockerRow{ID: strings.Repeat("a", 64), Name: "one", Image: "repo:1", State: "running"}
+	b := shortDockerRow{ID: strings.Repeat("b", 64), Name: "two", Image: "repo:1", State: "exited"}
+	full := map[string]any{"f": []shortDockerRow{a}}
 	require.False(t, send(1, full))
 	version := view().Version
 	require.NotEmpty(t, version)
@@ -44,15 +44,15 @@ func TestDockerDeltaAndKeepalive(t *testing.T) {
 	require.True(t, view().Polling)
 	beat("1:1:e")
 	require.Equal(t, "ready", view().Status)
-	require.False(t, send(2, map[string]any{"upsert": []DockerContainer{b}}))
+	require.False(t, send(2, map[string]any{"u": []shortDockerRow{b}}))
 	require.NotEqual(t, version, view().Version)
 	require.Equal(t, "added", view().Changes[0].Kind)
 	require.False(t, send(1, full))
 	require.Len(t, view().Containers, 2)
-	require.True(t, send(4, map[string]any{"remove": []string{a.ID}}))
+	require.True(t, send(4, map[string]any{"d": []string{a.ID}}))
 	require.Equal(t, "error", view().Status)
 	require.Len(t, view().Containers, 2)
-	require.False(t, send(3, map[string]any{"remove": []string{b.ID}}))
+	require.False(t, send(3, map[string]any{"d": []string{b.ID}}))
 	require.Len(t, view().Containers, 2)
 	require.True(t, beat("4:1:e"))
 	require.False(t, send(5, full))
@@ -63,14 +63,14 @@ func TestDockerDeltaAndKeepalive(t *testing.T) {
 	require.False(t, send(7, struct{}{}))
 	require.Equal(t, "ready", view().Status)
 	require.True(t, beat("8:1:e"))
-	require.False(t, send(9, map[string]any{"full": []DockerContainer{}}))
+	require.False(t, send(9, map[string]any{"f": []shortDockerRow{}}))
 	require.Empty(t, view().Containers)
 	require.NotNil(t, view().Containers)
-	require.False(t, send(10, map[string]any{"remove": []string{b.ID}}))
+	require.False(t, send(10, map[string]any{"d": []string{b.ID}}))
 	require.Equal(t, "error", view().Status)
 	require.False(t, send(11, full))
 	before := view()
-	require.False(t, send(12, map[string]any{"remove": []string{a.ID}, "upsert": []DockerContainer{a}}))
+	require.False(t, send(12, map[string]any{"d": []string{a.ID}, "u": []shortDockerRow{a}}))
 	require.Equal(t, before.Containers, view().Containers)
 	s.SetTaskStream(&raceProbeStream{})
 	require.False(t, send(13, full))
@@ -83,7 +83,7 @@ func TestDockerUntrustedClock(t *testing.T) {
 		want  int64
 	}{{"0", 0}, {"50", 0}, {"500", 0}, {"100", 90}} {
 		var snap dockerSnapshot
-		data := `{"sampled":` + v.stamp + `,"full":[{"id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","name":"app","image":"repo","state":"running","started":90}]}`
+		data := `{"l":` + v.stamp + `,"f":[{"i":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","n":"app","g":"repo","s":"running","t":90}]}`
 		snap.receive(&pb.TaskResult{Id: 1, Successful: true, Data: data}, time.Unix(100, 0))
 		if len(snap.Containers) != 1 || snap.Containers[0].Started != v.want {
 			t.Fatal(v, snap)
@@ -99,17 +99,17 @@ func TestDockerClockLossRequiresFullEvidence(t *testing.T) {
 		require.Equal(t, "ready", snap.Status)
 	}
 	full := func(sample string) {
-		send(`{"sampled":` + sample + `,"epoch":4,"full":[{"id":"` + strings.Repeat("a", 64) + `","name":"app","image":"repo","state":"running","restarts":"95"}]}`)
+		send(`{"l":` + sample + `,"e":4,"f":[{"i":"` + strings.Repeat("a", 64) + `","n":"app","g":"repo","s":"running","r":"95"}]}`)
 	}
 	for _, stamp := range []string{"89", "111"} {
 		full("90")
 		require.EqualValues(t, 4, snap.EventEpoch)
-		send(`{"sampled":` + stamp + `,"remove":[]}`)
+		send(`{"l":` + stamp + `,"d":[]}`)
 		loss := snap.EventLoss
 		require.NotZero(t, loss)
 		require.Zero(t, snap.EventEpoch)
 		require.Empty(t, snap.Containers[0].Restarts)
-		send(`{"sampled":100,"remove":[]}`)
+		send(`{"l":100,"d":[]}`)
 		require.Zero(t, snap.EventEpoch)
 		full("110")
 		require.Equal(t, loss, snap.EventLoss)

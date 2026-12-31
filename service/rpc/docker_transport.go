@@ -2,6 +2,7 @@ package rpc
 
 import (
 	"context"
+	"net"
 	"time"
 
 	"github.com/nezhahq/nezha/model"
@@ -9,41 +10,28 @@ import (
 	"github.com/nezhahq/nezha/service/singleton"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/peer"
 )
 
 const dockerCapability = "nezha-docker-discovery"
 const dockerDeltaCapability = "nezha-docker-delta"
 const dockerReportV2 = 0x444f4302
 
-// Unary replies advertise the V2 reader's capabilities. Only explicit,
-// unambiguous stream metadata enables management or changes the wire format.
+// Require an unambiguous handshake on both registration and task stream.
 func dockerFeature(ctx context.Context, key, version string) bool {
 	values := metadata.ValueFromIncomingContext(ctx, key)
 	return len(values) == 1 && values[0] == version
 }
 
 func dockerNegotiated(ctx context.Context) bool {
-	return singleton.Conf != nil && dockerFeature(ctx, dockerCapability, "1") && dockerFeature(ctx, dockerDeltaCapability, "2")
+	return singleton.Conf != nil && dockerFeature(ctx, dockerCapability, "1") && dockerFeature(ctx, dockerDeltaCapability, "2") && dockerFeature(ctx, "nezha-docker-keys", "1")
 }
 
 func dockerHeader(ctx context.Context) metadata.MD {
 	if !dockerNegotiated(ctx) {
 		return nil
 	}
-	md := metadata.Pairs(dockerCapability, "1", dockerDeltaCapability, "2")
-	if dockerFeature(ctx, "nezha-docker-keys", "1") {
-		md.Set("nezha-docker-keys", "1")
-	}
-	for _, feature := range []string{"compact", "network", "alerts", "control", "signals", "time-edit"} {
-		key := "nezha-docker-" + feature
-		if requested := metadata.ValueFromIncomingContext(ctx, key); len(requested) == 0 || len(requested) == 1 && requested[0] == "1" {
-			md.Set(key, "1")
-		}
-	}
-	if len(md.Get("nezha-docker-compact")) == 0 || len(md.Get("nezha-docker-signals")) == 0 {
-		md.Delete("nezha-docker-time-edit")
-	}
-	return md
+	return metadata.Pairs(dockerCapability, "1", dockerDeltaCapability, "2", "nezha-docker-keys", "1", "nezha-docker-control", "1")
 }
 
 func offerDocker(c context.Context) {
@@ -54,12 +42,21 @@ func offerDocker(c context.Context) {
 
 type dockerProtocol bool
 
+func protectedDockerPeer(ctx context.Context) bool {
+	p, ok := peer.FromContext(ctx)
+	if !ok || p.Addr == nil {
+		return false
+	}
+	host, _, _ := net.SplitHostPort(p.Addr.String())
+	return net.ParseIP(host).IsLoopback() || p.AuthInfo != nil && p.AuthInfo.AuthType() == "tls"
+}
+
 func bindDocker(server *model.Server, stream pb.NezhaService_RequestTaskServer) dockerProtocol {
 	ctx := stream.Context()
 	if !dockerNegotiated(ctx) {
 		return false
 	}
-	server.EnableDockerStream(stream, dockerFeature(ctx, "nezha-docker-control", "1"), dockerFeature(ctx, "nezha-docker-keys", "1"))
+	server.EnableDockerStream(stream, dockerFeature(ctx, "nezha-docker-control", "1") && protectedDockerPeer(ctx))
 	return true
 }
 

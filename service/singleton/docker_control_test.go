@@ -13,8 +13,8 @@ import (
 )
 
 func TestDockerControlInFlight(t *testing.T) {
-	scenarios := []string{"metadata", "owner", "epoch", "demoted", "stream", "timeout", "confirmed-refusal", "private-reason"}
-	reasons := []string{"compose_labels", "compose_multiple", "compose_path", "compose_mismatch", "compose_yaml", "compose_variable", "compose_unsafe"}
+	scenarios := []string{"metadata", "owner", "epoch", "demoted", "stream", "timeout", "confirmed-refusal", "private-reason", "source", "source-demoted", "edit", "unexpected-source"}
+	reasons := []string{"compose_labels", "compose_multiple", "compose_path", "compose_mismatch", "compose_yaml", "compose_cli", "compose_unsafe"}
 	for _, scenario := range append(scenarios, reasons...) {
 		t.Run(scenario, func(t *testing.T) {
 			transfer, cleanup := setupTransferFixture(t)
@@ -24,19 +24,24 @@ func TestDockerControlInFlight(t *testing.T) {
 			s := &model.Server{Common: model.Common{ID: 7, UserID: 8}}
 			model.InitServer(s)
 			s.SetTaskStream(stream)
-			s.EnableDockerStream(stream, true, false)
+			s.EnableDockerStream(stream, true)
 			replaceServerSharedForSecurityTest(t, s)
 			op := DockerOperation{ID: strings.Repeat("a", 64), Name: "app", Action: "restart"}
 			preview := strings.HasPrefix(scenario, "compose_") || scenario == "private-reason"
 			now := time.Now()
-			data := `{"full":[{"id":"` + op.ID + `","name":"app","image":"repo","state":"running","compose":true}]}`
+			data := `{"f":[{"i":"` + op.ID + `","n":"app","g":"repo","s":"running","o":true}]}`
 			s.ReceiveDocker(stream, &pb.TaskResult{Successful: true, Id: 1, Type: 0x444f4302, Data: data}, now)
-			if preview {
-				op.Action, op.Value = "policy", "always"
+			loading := strings.HasPrefix(scenario, "source")
+			revision := strings.Repeat("a", 64)
+			if preview || loading || scenario == "edit" {
+				op.Action = "compose"
+				if scenario == "edit" {
+					op.Revision, op.YAML = revision, strings.Repeat("x", 65536)
+				}
 			} else {
 				op.Token = strings.Repeat("b", 32)
 				operations.Lock()
-				operations.plans[s.ID] = dockerTicket{op, 5, 8, ServerControlEpoch(7), s.DockerInventory(now).Session, now.Add(time.Minute)}
+				operations.plans[s.ID] = dockerTicket{op.Token, op.digest("login"), 5, 8, ServerControlEpoch(7), s.DockerInventory(now).Session, now.Add(time.Minute)}
 				operations.Unlock()
 				defer clearPause(7, "app")
 			}
@@ -48,7 +53,7 @@ func TestDockerControlInFlight(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 			defer cancel()
 			go func() {
-				r, err := ControlDocker(ctx, 7, 5, op)
+				r, err := ControlDocker(ctx, 7, 5, "login", op)
 				done <- outcome{r, err}
 			}()
 			var req DockerRequest
@@ -69,7 +74,7 @@ func TestDockerControlInFlight(t *testing.T) {
 				transfer.mu.Lock()
 				transfer.controlEpoch = map[uint64]uint64{7: 1}
 				transfer.mu.Unlock()
-			case "demoted":
+			case "demoted", "source-demoted":
 				UserLock.Lock()
 				UserInfoMap[5] = model.UserInfo{Role: model.RoleMember}
 				UserLock.Unlock()
@@ -81,7 +86,12 @@ func TestDockerControlInFlight(t *testing.T) {
 			if scenario != "timeout" {
 				DockerResult(s, `{"request":"stale","code":"refused"}`)
 				reply := DockerReply{Request: req.Request, Code: "done", Reason: "compose_path"}
-				if preview || scenario == "confirmed-refusal" {
+				reply.YAML, reply.Revision = strings.Repeat("x", 65536), revision
+				if loading || scenario == "unexpected-source" {
+					reply.Code, reply.Compose = "source", true
+				} else if scenario == "edit" {
+					reply.Code, reply.Compose, reply.Token = "preview", true, strings.Repeat("a", 32)
+				} else if preview || scenario == "confirmed-refusal" {
 					reply.Code, reply.Token = "refused", strings.Repeat("a", 32)
 					if preview {
 						reply.Reason = scenario
@@ -112,6 +122,28 @@ func TestDockerControlInFlight(t *testing.T) {
 				return
 			}
 			switch scenario {
+			case "source":
+				require.NoError(t, result.err)
+				require.Equal(t, 65536, len(result.reply.YAML))
+				require.Equal(t, revision, result.reply.Revision)
+				require.Empty(t, result.reply.Reason)
+			case "source-demoted", "unexpected-source":
+				require.Error(t, result.err)
+				require.Nil(t, result.reply)
+			case "edit":
+				require.NoError(t, result.err)
+				require.Empty(t, result.reply.YAML)
+				require.Empty(t, result.reply.Revision)
+				op.Token = result.reply.Token
+				require.NotEmpty(t, op.Token)
+				_, err := ControlDocker(ctx, 7, 5, "other", op)
+				require.Error(t, err)
+				op.YAML = "changed"
+				_, err = ControlDocker(ctx, 7, 5, "login", op)
+				require.Error(t, err)
+				operations.Lock()
+				delete(operations.plans, 7)
+				operations.Unlock()
 			case "metadata":
 				require.NoError(t, result.err)
 				require.Equal(t, &DockerReply{Code: "done"}, result.reply)

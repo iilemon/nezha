@@ -24,12 +24,12 @@ type dockerEdit struct {
 	Health  string `json:"h"`
 }
 type dockerPatch struct {
-	Epoch   uint64                `json:"epoch"`
-	Sampled int64                 `json:"sampled"`
-	Edit    map[string]dockerEdit `json:"edit"`
-	Full    []DockerContainer     `json:"full"`
-	Upsert  []DockerContainer     `json:"upsert"`
-	Remove  []string              `json:"remove"`
+	Epoch   uint64
+	Sampled int64
+	Edit    map[string]dockerEdit
+	Full    []DockerContainer
+	Upsert  []DockerContainer
+	Remove  []string
 }
 
 func expandImages(rows []DockerContainer) bool {
@@ -148,7 +148,7 @@ func (s *dockerSnapshot) receive(r *pb.TaskResult, now time.Time) {
 	consecutive := r.Id == s.seq+1 && !s.desynced
 	s.desynced = true
 	var p dockerPatch
-	if !r.Successful || len(r.Data) > 512<<10 || len(r.Data) < 2 || r.Data[0] != '{' || !p.decode([]byte(r.Data), s.shortKeys) {
+	if !r.Successful || len(r.Data) > 512<<10 || len(r.Data) < 2 || r.Data[0] != '{' || !p.decode([]byte(r.Data)) {
 		return
 	}
 	if p.Full == nil && (!consecutive || (p.Edit == nil && p.Upsert == nil && p.Remove == nil && r.Data != "{}")) {
@@ -161,7 +161,7 @@ func (s *dockerSnapshot) receive(r *pb.TaskResult, now time.Time) {
 	if p.Full != nil {
 		s.EventEpoch = p.Epoch
 	}
-	// Bound agent clock error. Older senders do not attest their clock.
+	// Bound agent clock error.
 	trusted := p.Sampled >= now.Unix()-10 && p.Sampled <= now.Unix()+10
 	if !trusted {
 		// An empty restart list is not evidence of zero events. Only a new

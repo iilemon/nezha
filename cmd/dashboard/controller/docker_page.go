@@ -156,11 +156,5 @@ func adminProjection(v model.DockerInventory, admin bool) model.DockerInventory 
 	}
 	v.Manage = false
 	v.Session = "m-" + v.Session
-	v.Containers = slices.Clone(v.Containers)
-	for i := range v.Containers {
-		r := &v.Containers[i]
-		r.Network, r.Published = r.NetworkSummary()
-
-	}
 	return v
 }

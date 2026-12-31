@@ -2,6 +2,7 @@ package rpc
 
 import (
 	"context"
+	"net"
 	"testing"
 	"time"
 
@@ -10,6 +11,7 @@ import (
 	"github.com/nezhahq/nezha/service/singleton"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/peer"
 )
 
 func TestDockerProtocolIsolation(t *testing.T) {
@@ -46,50 +48,34 @@ func TestDockerIndependentNegotiation(t *testing.T) {
 	require.False(t, dockerNegotiated(t.Context()), "native peer")
 	node := new(model.Server)
 	model.InitServer(node)
+
 	for _, tt := range []struct {
-		name          string
-		extra         []string
-		protocol      dockerProtocol
-		manage, short bool
+		name, ip string
+		extra    []string
+		protocol dockerProtocol
+		manage   bool
 	}{
-		{"discovery-only", nil, false, false, false},
-		{"missing-delta-with-options", []string{"nezha-docker-keys", "1", "nezha-docker-control", "1"}, false, false, false},
-		{"explicit", []string{dockerDeltaCapability, "2", "nezha-docker-keys", "1", "nezha-docker-control", "1"}, true, true, true},
-		{"reconnected", []string{dockerDeltaCapability, "2"}, true, false, false},
-		{"duplicate-control", []string{dockerDeltaCapability, "2", "nezha-docker-control", "1", "nezha-docker-control", "1", "nezha-docker-keys", "1"}, true, false, true},
-		{"unsupported-keys", []string{dockerDeltaCapability, "2", "nezha-docker-keys", "9", "nezha-docker-control", "1"}, true, true, false},
-		{"duplicate-discovery", []string{dockerCapability, "1", dockerDeltaCapability, "2"}, false, false, false},
-		{"duplicate-delta", []string{dockerDeltaCapability, "2", dockerDeltaCapability, "2"}, false, false, false},
-		{"unknown-delta", []string{dockerDeltaCapability, "3", "nezha-docker-control", "1"}, false, false, false},
+		{"missing-keys", "127.0.0.1", nil, false, false},
+		{"active", "127.0.0.1", []string{"nezha-docker-keys", "1", "nezha-docker-control", "1"}, true, true},
+		{"plaintext", "192.0.2.1", []string{"nezha-docker-keys", "1", "nezha-docker-control", "1"}, true, false},
+		{"reconnected", "::1", []string{"nezha-docker-keys", "1"}, true, false},
+		{"duplicate-control", "::1", []string{"nezha-docker-keys", "1", "nezha-docker-control", "1", "nezha-docker-control", "1"}, true, false},
+		{"duplicate-delta", "::1", []string{"nezha-docker-keys", "1", dockerDeltaCapability, "2"}, false, false},
+		{"unsupported-keys", "::1", []string{"nezha-docker-keys", "9"}, false, false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			md := metadata.Pairs(append([]string{dockerCapability, "1"}, tt.extra...)...)
+			md := metadata.Pairs(append([]string{dockerCapability, "1", dockerDeltaCapability, "2"}, tt.extra...)...)
 			ctx := metadata.NewIncomingContext(t.Context(), md)
-			header := dockerHeader(ctx)
-			require.Equal(t, bool(tt.protocol), dockerNegotiated(ctx))
-			require.Equal(t, tt.short, len(header.Get("nezha-docker-keys")) > 0)
+			ctx = peer.NewContext(ctx, &peer.Peer{Addr: &net.TCPAddr{IP: net.ParseIP(tt.ip)}})
+			require.Equal(t, bool(tt.protocol), len(dockerHeader(ctx)) > 0)
 			stream := &dockerTaskStream{ctx: ctx}
 			node.SetTaskStream(stream)
 			require.Equal(t, tt.protocol, bindDocker(node, stream))
-			require.Equal(t, tt.manage, node.DockerInventory(time.Now()).Manage)
-			if !tt.protocol {
-				tt.protocol.observe(node, stream, &pb.TaskResult{Type: dockerReportV2, Id: 1, Successful: true, Data: `{"full":[]}`})
-				if len(header) != 0 || node.DockerInventory(time.Now()).Status != "unavailable" || node.GetTaskStream() != stream {
-					t.Fatal("unnegotiated stream must remain native")
-				}
-			} else {
-				frame := `{"full":[]}`
-				if tt.short {
-					frame = `{"f":[]}`
-				}
-				if node.ReceiveDocker(stream, &pb.TaskResult{Id: 1, Type: dockerReportV2, Successful: true, Data: frame}, time.Now()) || node.DockerInventory(time.Now()).Status != "ready" {
-					t.Fatal("wrong vocabulary")
-				}
-			}
+			tt.protocol.observe(node, stream, &pb.TaskResult{Type: dockerReportV2, Id: 1, Successful: true, Data: `{"f":[]}`})
+			view := node.DockerInventory(time.Now())
+			require.Equal(t, tt.manage, view.Manage)
+			require.Equal(t, bool(tt.protocol), view.Status == "ready")
+			require.Equal(t, stream, node.GetTaskStream())
 		})
-	}
-	header := dockerHeader(metadata.NewIncomingContext(t.Context(), metadata.Pairs(dockerCapability, "1", dockerDeltaCapability, "2", "nezha-docker-signals", "0")))
-	if len(header.Get("nezha-docker-time-edit")) != 0 || len(header.Get("nezha-docker-network")) == 0 {
-		t.Fatal(header)
 	}
 }

@@ -6,13 +6,13 @@ import (
 	"io"
 )
 
-// Transport only. Never decode both vocabularies into the same model.
+// Only the compact Agent wire format is admitted. Page rows are a separate projection.
 type shortDockerRow struct {
 	Compose  *bool           `json:"o"`
 	Crash    bool            `json:"x"`
 	Restarts string          `json:"r"`
 	Mode     string          `json:"m"`
-	Ports    json.RawMessage `json:"p"`
+	Ports    json.RawMessage `json:"p,omitempty"`
 	Created  int64           `json:"c"`
 	Started  int64           `json:"t"`
 	ID       string          `json:"i"`
@@ -27,6 +27,10 @@ func strictDockerJSON(data []byte, dst any) bool {
 	d.DisallowUnknownFields()
 	return d.Decode(dst) == nil && d.Decode(new(any)) == io.EOF
 }
+
+// Intern the two values so immutable page rows remain comparable.
+var dockerOrigins = [2]bool{false, true}
+
 func expandDockerRows(rows []shortDockerRow) ([]DockerContainer, bool) {
 	if rows == nil {
 		return nil, true
@@ -37,39 +41,27 @@ func expandDockerRows(rows []shortDockerRow) ([]DockerContainer, bool) {
 	result := make([]DockerContainer, len(rows))
 	for i, r := range rows {
 		c := DockerContainer{ID: r.ID, Name: r.Name, Image: r.Image, State: r.State, Health: r.Health, Mode: r.Mode, Created: r.Created, Started: r.Started}
-		c.setEvidence(r.Compose, r.Crash, r.Restarts)
+		c.Crash = r.Crash
+		if len(r.Restarts) <= 192 {
+			c.Restarts = r.Restarts
+		}
+		if r.Compose != nil {
+			c.Compose = &dockerOrigins[0]
+			if *r.Compose {
+				c.Compose = &dockerOrigins[1]
+			}
+		}
 		if len(r.Ports) > 0 {
-			if string(r.Ports) == `"limit"` {
-				c.Ports = `"limit"`
-			} else {
-				type entry struct {
-					IP          string `json:"a"`
-					PublicPort  uint16 `json:"u"`
-					PrivatePort uint16 `json:"d"`
-					Type        string `json:"y"`
-				}
-				var ports []entry
-				if len(r.Ports) > 16<<10 || !strictDockerJSON(r.Ports, &ports) || ports == nil || len(ports) > 64 {
-					return nil, false
-				}
-				canonical := make([]dockerBinding, len(ports))
-				for j, p := range ports {
-					canonical[j] = dockerBinding(p)
-				}
-				c.Ports = validatedBindings(canonical)
-				if c.Ports == "" {
-					return nil, false
-				}
+			c.Ports = validatedBindings(r.Ports)
+			if c.Ports == "" {
+				return nil, false
 			}
 		}
 		result[i] = c
 	}
 	return result, true
 }
-func (p *dockerPatch) decode(data []byte, short bool) bool {
-	if !short {
-		return json.Unmarshal(data, p) == nil
-	}
+func (p *dockerPatch) decode(data []byte) bool {
 	var frame struct {
 		Epoch   uint64                `json:"e"`
 		Sampled int64                 `json:"l"`

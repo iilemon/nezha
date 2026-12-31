@@ -3,6 +3,7 @@ package singleton
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -14,15 +15,18 @@ import (
 )
 
 const DockerControlType = 0x444f4303
+const DockerControlLimit = 400 << 10 // allow JSON escaping for a 64 KiB document
 
 type DockerOperation struct {
-	ID      string `json:"id"`
-	Name    string `json:"name"`
-	Action  string `json:"action"`
-	Value   string `json:"value,omitempty"`
-	Old     int    `json:"old,omitempty"`
-	Token   string `json:"token,omitempty"`
-	Confirm string `json:"confirm,omitempty"`
+	YAML     string `json:"yaml,omitempty"`
+	Revision string `json:"revision,omitempty"`
+	ID       string `json:"id"`
+	Name     string `json:"name"`
+	Action   string `json:"action"`
+	Value    string `json:"value,omitempty"`
+	Old      int    `json:"old,omitempty"`
+	Token    string `json:"token,omitempty"`
+	Confirm  string `json:"confirm,omitempty"`
 }
 type DockerRequest struct {
 	DockerOperation
@@ -30,13 +34,15 @@ type DockerRequest struct {
 	Expires int64
 }
 type DockerReply struct {
-	Request string `json:"request,omitempty"`
-	Code    string `json:"code"`
-	Token   string `json:"token,omitempty"`
-	Before  string `json:"before,omitempty"`
-	After   string `json:"after,omitempty"`
-	Compose bool   `json:"compose,omitempty"`
-	Reason  string `json:"reason,omitempty"`
+	YAML     string `json:"yaml,omitempty"`
+	Revision string `json:"revision,omitempty"`
+	Request  string `json:"request,omitempty"`
+	Code     string `json:"code"`
+	Token    string `json:"token,omitempty"`
+	Before   string `json:"before,omitempty"`
+	After    string `json:"after,omitempty"`
+	Compose  bool   `json:"compose,omitempty"`
+	Reason   string `json:"reason,omitempty"`
 }
 
 type pendingDocker struct {
@@ -45,7 +51,8 @@ type pendingDocker struct {
 	response chan DockerReply
 }
 type dockerTicket struct {
-	op                 DockerOperation
+	token              string
+	digest             [32]byte
 	user, owner, epoch uint64
 	session            string
 	until              time.Time
@@ -63,11 +70,12 @@ var operations = struct {
 	pauses  map[uint64][]dockerPause
 }{pending: map[uint64]pendingDocker{}, plans: map[uint64]dockerTicket{}, pauses: map[uint64][]dockerPause{}}
 var invalidDocker = errors.New("container operation not available, refresh and preview again")
+var revisionPattern = regexp.MustCompile("^[0-9a-f]{64}$")
 var safeValue = regexp.MustCompile("^[a-z0-9.-]*$")
 
 func DockerResult(server *model.Server, raw string) {
 	var r DockerReply
-	if len(raw) > 1024 || json.Unmarshal([]byte(raw), &r) != nil {
+	if len(raw) > DockerControlLimit || json.Unmarshal([]byte(raw), &r) != nil {
 		return
 	}
 	operations.Lock()
@@ -83,16 +91,35 @@ func (op DockerOperation) valid() bool {
 	if len(op.ID) != 64 || len(op.Name) > 255 || len(op.Token) > 64 || len(op.Value) > 20 || !safeValue.MatchString(op.Value) {
 		return false
 	}
+	if op.Action == "compose" {
+		return op.Old == 0 && op.Value == "" && op.Confirm == "" && (op.YAML == "" && op.Revision == "" && op.Token == "" ||
+			validSource(op.YAML, op.Revision))
+	}
+	if op.YAML != "" || op.Revision != "" || op.Confirm != "" && op.Action != "delete" {
+		return false
+	}
 	switch op.Action {
 	case "delete":
-		return op.Name != "" && (op.Token == "" || op.Confirm == op.Name)
+		return op.Name != "" && (op.Token == "" && op.Confirm == "" || op.Token != "" && op.Confirm == op.Name)
 	case "start", "stop", "restart", "policy", "memory", "cpu", "port":
 		return true
 	}
 	return false
 }
-func ControlDocker(ctx context.Context, id, user uint64, op DockerOperation) (*DockerReply, error) {
-	if !op.valid() || user == 0 || !userIsAdmin(user) {
+func validSource(yaml, revision string) bool {
+	return len(yaml) > 0 && len(yaml) <= 64<<10 && revisionPattern.MatchString(revision)
+}
+
+// Never retain a document in a preview ticket. Bind the exact proposal to
+// both the browser login and the live Agent session.
+func (op DockerOperation) digest(login string) [32]byte {
+	op.Confirm, op.Token = "", ""
+	data, _ := json.Marshal([]any{login, op})
+	return sha256.Sum256(data)
+}
+
+func ControlDocker(ctx context.Context, id, user uint64, login string, op DockerOperation) (*DockerReply, error) {
+	if login == "" || ctx.Err() != nil || !op.valid() || user == 0 || !userIsAdmin(user) {
 		return nil, invalidDocker
 	}
 	release, s, err := BeginServerControl(id, user, true)
@@ -110,7 +137,15 @@ func ControlDocker(ctx context.Context, id, user uint64, op DockerOperation) (*D
 		}
 		for _, row := range view.Containers {
 			if row.ID == op.ID && row.Name == op.Name {
-				return op.Action != "delete" || row.State == "exited"
+				switch op.Action {
+				case "compose":
+					return row.Compose != nil && *row.Compose
+				case "delete":
+					return row.State == "exited"
+				case "policy", "memory", "cpu", "port":
+					return row.Compose != nil && !*row.Compose
+				}
+				return true
 			}
 		}
 		return false
@@ -124,8 +159,7 @@ func ControlDocker(ctx context.Context, id, user uint64, op DockerOperation) (*D
 	}
 	p := pendingDocker{stream, hex.EncodeToString(nonce[:]), make(chan DockerReply, 1)}
 	confirm := op.Token != ""
-	op.Confirm = ""
-	key := dockerTicket{op, user, owner, epoch, v.Session, time.Time{}}
+	key := dockerTicket{op.Token, op.digest(login), user, owner, epoch, v.Session, time.Time{}}
 	operations.Lock()
 	now := time.Now()
 	for k, plan := range operations.plans {
@@ -149,9 +183,7 @@ func ControlDocker(ctx context.Context, id, user uint64, op DockerOperation) (*D
 	operations.pending[id] = p
 	operations.Unlock()
 	defer func() { operations.Lock(); delete(operations.pending, id); operations.Unlock() }()
-	if confirm && op.Action == "delete" {
-		op.Confirm = op.Name
-	}
+
 	request := DockerRequest{op, p.request, now.Unix() + 8}
 	raw, _ := json.Marshal(request)
 	// A metadata edit replaces the Server pointer but preserves the live
@@ -163,7 +195,8 @@ func ControlDocker(ctx context.Context, id, user uint64, op DockerOperation) (*D
 		}
 		view := current.DockerInventory(time.Now())
 		if !current.CurrentDockerStream(stream) || !userIsAdmin(user) || ServerControlTransitioning(id) || ServerControlEpoch(id) != epoch || current.GetUserID() != owner || view.Session != v.Session || !view.Manage ||
-			dispatch && (ctx.Err() != nil || !valid(view) || time.Now().Unix() >= request.Expires) {
+			ctx.Err() != nil || (dispatch || !confirm) && !valid(view) ||
+			dispatch && time.Now().Unix() >= request.Expires {
 			rel()
 			return nil, invalidDocker
 		}
@@ -192,24 +225,35 @@ func ControlDocker(ctx context.Context, id, user uint64, op DockerOperation) (*D
 	case r := <-p.response:
 		rel, e := authorize(false)
 		if e != nil {
-			return nil, invalidDocker
+			return unknown()
 		}
 		defer rel()
-		r.Request = ""
-		reason := r.Reason
-		r.Reason = ""
+
+		loading := op.Action == "compose" && op.YAML == ""
 		switch r.Code {
-		case "preview":
-			if confirm || len(r.Token) != 32 || len(r.Before) > 24 || len(r.After) > 24 || !safeValue.MatchString(r.Before+r.After+r.Token) {
+		case "source":
+			if !loading || !r.Compose || !validSource(r.YAML, r.Revision) {
 				return nil, invalidDocker
 			}
-			key.op.Token = r.Token
+			return &DockerReply{Code: "source", Compose: true, YAML: r.YAML, Revision: r.Revision}, nil
+		case "preview":
+			if loading || confirm || op.Action == "compose" && !r.Compose ||
+				len(r.Token) != 32 || len(r.Before) > 24 || len(r.After) > 24 || !safeValue.MatchString(r.Before+r.After+r.Token) {
+				return nil, invalidDocker
+			}
+			if op.Action == "compose" {
+				r.Before, r.After = "", ""
+			}
+			key.token = r.Token
 			key.until = time.Now().Add(25 * time.Second)
 			operations.Lock()
 			operations.plans[id] = key
 			operations.Unlock()
-			return &r, nil
+			return &DockerReply{Code: r.Code, Token: r.Token, Before: r.Before, After: r.After, Compose: r.Compose}, nil
 		case "done", "reverted", "uncertain", "refused", "conflict":
+			if !confirm && r.Code != "refused" && r.Code != "conflict" {
+				return nil, invalidDocker
+			}
 			if confirm && (r.Code == "refused" || r.Code == "conflict") {
 				clearPause(id, op.Name)
 			}
@@ -217,9 +261,9 @@ func ControlDocker(ctx context.Context, id, user uint64, op DockerOperation) (*D
 				pauseDocker(id, op.Name, true)
 			}
 			if r.Code == "refused" && !confirm {
-				switch reason {
-				case "compose_labels", "compose_multiple", "compose_path", "compose_mismatch", "compose_yaml", "compose_variable", "compose_unsafe":
-					return &DockerReply{Code: r.Code, Reason: reason}, nil
+				switch r.Reason {
+				case "compose_labels", "compose_multiple", "compose_path", "compose_mismatch", "compose_yaml", "compose_cli", "compose_unsafe":
+					return &DockerReply{Code: r.Code, Reason: r.Reason}, nil
 				}
 			}
 			return &DockerReply{Code: r.Code}, nil

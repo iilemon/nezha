@@ -107,17 +107,17 @@ func TestDockerCoverageFairAndBounded(t *testing.T) {
 	defer lease.Clear()
 	stream := newCapturedTaskStream()
 	server.SetTaskStream(stream)
-	server.EnableDockerStream(stream, false, false)
+	server.EnableDockerStream(stream, false)
 	replaceServerSharedForSecurityTest(t, server)
 	replaceUserInfoMapForSecurityTest(t, map[uint64]model.UserInfo{5: {Role: model.RoleAdmin}})
 	now := time.Now()
 	require.True(t, lease.UpdateState(&model.HostState{}, now))
 	var rows []string
 	for i := 0; i < 512; i++ {
-		rows = append(rows, fmt.Sprintf(`{"id":"%064x","name":"app%03d","image":"sample","state":"running"}`, i+1, i))
+		rows = append(rows, fmt.Sprintf(`{"i":"%064x","n":"app%03d","g":"sample","s":"running"}`, i+1, i))
 	}
 	report := func(seq uint64, at time.Time) {
-		data := `{"full":[` + strings.Join(rows, ",") + `]}`
+		data := `{"f":[` + strings.Join(rows, ",") + `]}`
 		require.False(t, server.ReceiveDocker(stream, &pb.TaskResult{Type: 0x444f4302, Id: seq, Successful: true, Data: data}, at))
 	}
 	report(1, now)

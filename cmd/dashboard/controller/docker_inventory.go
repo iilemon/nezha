@@ -1,9 +1,13 @@
 package controller
 
 import (
+	"context"
+	"net"
 	"strconv"
+	"strings"
 	"time"
 
+	jwt "github.com/appleboy/gin-jwt/v2"
 	"github.com/gin-gonic/gin"
 	"github.com/nezhahq/nezha/model"
 	"github.com/nezhahq/nezha/service/singleton"
@@ -134,12 +138,41 @@ func setDockerVisibility(c *gin.Context) (any, error) {
 	})
 }
 
+// Forwarded headers alone cannot attest a protected browser connection.
+func composeTransport(c *gin.Context, uid uint64) bool {
+	r := c.Request
+	if ids := r.Header.Values("X-Nezha-User"); len(ids) != 1 || ids[0] != strconv.FormatUint(uid, 10) {
+		return false
+	}
+	if r.TLS != nil {
+		return true
+	}
+	for name := range r.Header {
+		if name == "Forwarded" || name == "X-Real-Ip" || strings.HasPrefix(name, "X-Forwarded-") {
+			return false
+		}
+	}
+	host, _, err := net.SplitHostPort(r.Host)
+	if err != nil {
+		host = strings.Trim(r.Host, "[]")
+	}
+	return net.ParseIP(host).IsLoopback() && net.ParseIP(c.RemoteIP()).IsLoopback()
+}
+
 func controlDocker(c *gin.Context) (*singleton.DockerReply, error) {
 	c.Header("Cache-Control", "private, no-store")
 	id, err := strconv.ParseUint(c.Param("id"), 10, 64)
 	var op singleton.DockerOperation
-	if err != nil || id == 0 || !dockerAlertAdmin(c) || c.Request.ContentLength < 0 || c.Request.ContentLength > 1536 || c.ShouldBindJSON(&op) != nil {
+	if err != nil || id == 0 || !dockerAlertAdmin(c) || c.Request.ContentLength < 0 || c.Request.ContentLength > singleton.DockerControlLimit || c.ShouldBindJSON(&op) != nil {
 		return nil, singleton.Localizer.ErrorT("permission denied")
 	}
-	return singleton.ControlDocker(c.Request.Context(), id, getUid(c), op)
+	uid := getUid(c)
+	exp, ok := jwt.ExtractClaims(c)["exp"].(float64)
+	if !ok || op.Action == "compose" && !composeTransport(c, uid) {
+		return nil, singleton.Localizer.ErrorT("permission denied")
+	}
+	ctx, cancel := context.WithDeadline(c.Request.Context(), time.Unix(int64(exp), 0))
+	defer cancel()
+	defer registerStreamConnection(c, cancel)()
+	return singleton.ControlDocker(ctx, id, uid, c.GetString(jwtClaimKeyID), op)
 }

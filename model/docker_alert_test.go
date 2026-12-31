@@ -17,11 +17,7 @@ func TestDockerAlertBoundaries(t *testing.T) {
 	a.FailTriggerTasks = nil
 	r.Docker.Kind = "invalid"
 	require.Zero(t, a.DockerTarget())
-	var c DockerContainer
-	require.NoError(t, json.Unmarshal([]byte(`{"crash":true,"restarts":"1 2","name":"web"}`), &c))
-	require.True(t, c.Crash)
-	require.Equal(t, "1 2", c.Restarts)
-	require.Equal(t, "web", c.Name)
+	c := DockerContainer{Crash: true, Restarts: "1 2", Name: "web"}
 	raw, err := json.Marshal(c)
 	require.NoError(t, err)
 	require.NotContains(t, string(raw), "crash")

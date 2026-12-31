@@ -1,7 +1,6 @@
 package model
 
 import (
-	"encoding/json"
 	pb "github.com/nezhahq/nezha/proto"
 	"github.com/stretchr/testify/require"
 	"strings"
@@ -13,7 +12,7 @@ func TestNegotiatedDockerRows(t *testing.T) {
 	id := strings.Repeat("c", 64)
 	full := `{"e":1,"l":1000,"f":[{"o":false,"n":"app","m":"bridge","i":"` + id + `","g":"app:1","s":"running","h":"healthy","c":99,"t":100,"p":[{"a":"::1","u":8080,"d":80,"y":"tcp"}]}]}`
 	var snap dockerSnapshot
-	snap.shortKeys = true
+
 	send := func(seq uint64, data string) {
 		snap.receive(&pb.TaskResult{Successful: true, Data: data, Id: seq}, time.Unix(1000, 0))
 	}
@@ -36,16 +35,15 @@ func TestNegotiatedDockerRows(t *testing.T) {
 	require.Empty(t, snap.Containers)
 }
 
-func TestDockerEvidenceVocabularyParity(t *testing.T) {
-	var long DockerContainer
-	for _, restart := range []string{"12 13", strings.Repeat("1", 193)} {
-		require.NoError(t, json.Unmarshal([]byte(`{"compose":true,"crash":true,"restarts":"`+restart+`"}`), &long))
-		compose := true
-		rows, ok := expandDockerRows([]shortDockerRow{{Compose: &compose, Crash: true, Restarts: restart}})
-		require.True(t, ok)
-		require.True(t, rows[0] == long)
-		if len(restart) > 192 {
-			require.Empty(t, long.Restarts)
-		}
+func TestDockerEvidenceAndPortBounds(t *testing.T) {
+	compose := true
+	a := shortDockerRow{Compose: &compose, Crash: true, Restarts: "12 13"}
+	rows, ok := expandDockerRows([]shortDockerRow{a, a, {Restarts: strings.Repeat("1", 193)}})
+	require.True(t, ok)
+	require.True(t, rows[0] == rows[1])
+	require.Equal(t, "12 13", rows[0].Restarts)
+	require.Empty(t, rows[2].Restarts)
+	for _, ports := range []string{"null", "[{}]", `[{"d":88,"a":"private","y":"tcp"}]`, "[" + strings.Repeat("{},", 64) + "{}]"} {
+		require.Empty(t, validatedBindings([]byte(ports)))
 	}
 }

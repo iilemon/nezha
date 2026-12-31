@@ -32,7 +32,7 @@ func dockerRead[T any](fn handlerFunc[T]) gin.HandlerFunc {
 // long so neither clients nor the encoder have to guess at a new field.
 var dockerAliases = map[string]byte{
 	"compose": 'o', "network_mode": 'm', "ports": 'p', "created": 'c', "started": 't',
-	"id": 'i', "name": 'n', "image": 'g', "state": 's', "health": 'h', "network": 'w', "published": 'b',
+	"id": 'i', "name": 'n', "image": 'g', "state": 's', "health": 'h',
 	"IP": 'a', "PublicPort": 'u', "PrivatePort": 'd', "Type": 'y',
 	"manage": 'm', "summary": 's', "server_time": 't', "base": 'b', "edits": 'e', "removed": 'r', "keep": 'k',
 	"version": 'v', "unchanged": 'u', "polling": 'p', "status": 'q', "updated_at": 'a',

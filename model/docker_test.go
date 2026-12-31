@@ -22,15 +22,15 @@ func TestDockerLifecycle(t *testing.T) {
 	var seq uint64
 	checkpoint := func(data string) {
 		seq++
-		s.ReceiveDocker(stream, &pb.TaskResult{Id: seq, Type: 0x444f4302, Successful: true, Data: `{"full":` + data + `}`}, now)
+		s.ReceiveDocker(stream, &pb.TaskResult{Id: seq, Type: 0x444f4302, Successful: true, Data: `{"f":` + data + `}`}, now)
 	}
 	checkpoint("[]")
 	require.Equal(t, "unavailable", view().Status)
-	s.EnableDockerStream(stream, false, false)
+	s.EnableDockerStream(stream, false)
 	require.Equal(t, "pending", view().Status)
-	a := DockerContainer{ID: strings.Repeat("a", 64), Name: "web", Image: "registry:5000/app:1", State: "running"}
-	b := DockerContainer{ID: strings.Repeat("b", 64), Name: "cache", Image: "redis:7", State: "paused"}
-	report := func(rows ...DockerContainer) {
+	a := shortDockerRow{ID: strings.Repeat("a", 64), Name: "web", Image: "registry:5000/app:1", State: "running"}
+	b := shortDockerRow{ID: strings.Repeat("b", 64), Name: "cache", Image: "redis:7", State: "paused"}
+	report := func(rows ...shortDockerRow) {
 		now = now.Add(5 * time.Second)
 		data, err := json.Marshal(rows)
 		require.NoError(t, err)
@@ -86,17 +86,15 @@ func TestDockerDiffRenameAndReuse(t *testing.T) {
 }
 
 func TestDockerReportProjection(t *testing.T) {
-	row := `{"id":"` + strings.Repeat("a", 64) + `","name":"api","state":"running","image":"r/api:1","env":"PRIVATE"}`
+	row := `{"i":"` + strings.Repeat("a", 64) + `","n":"api","s":"running","g":"r/api:1"}`
 	project := func(ok bool, data string) []DockerContainer {
 		var snap dockerSnapshot
-		snap.receive(&pb.TaskResult{Id: 1, Successful: ok, Data: `{"full":` + data + `}`}, time.Now())
+		snap.receive(&pb.TaskResult{Id: 1, Successful: ok, Data: `{"f":` + data + `}`}, time.Now())
 		return snap.Containers
 	}
 	rows := project(true, "["+row+"]")
 	require.Len(t, rows, 1)
-	data, err := json.Marshal(rows)
-	require.NoError(t, err)
-	require.NotContains(t, string(data), "PRIVATE")
+	require.Nil(t, project(true, "["+strings.Replace(row, "{", `{"env":"PRIVATE",`, 1)+"]"))
 	require.Nil(t, project(true, "["+row+","+row+"]"))
 	require.Nil(t, project(false, "[]"))
 	require.Nil(t, project(true, "["+strings.Replace(row, "running", "private", 1)+"]"))

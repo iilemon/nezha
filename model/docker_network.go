@@ -3,8 +3,6 @@ package model
 import (
 	"encoding/json"
 	"net/netip"
-	"strconv"
-	"strings"
 )
 
 // Comparable, canonical JSON for immutable snapshots and compact patches.
@@ -12,19 +10,6 @@ import (
 type DockerPorts string
 
 func (p DockerPorts) MarshalJSON() ([]byte, error) { return []byte(p), nil }
-func (p *DockerPorts) UnmarshalJSON(data []byte) error {
-	*p = ""
-	if len(data) > 16<<10 || string(data) == `"limit"` {
-		*p = `"limit"`
-		return nil
-	}
-	var ports []dockerBinding
-	if json.Unmarshal(data, &ports) != nil || ports == nil {
-		return nil
-	}
-	*p = validatedBindings(ports)
-	return nil
-}
 
 type dockerBinding struct {
 	IP          string `json:",omitempty"`
@@ -33,11 +18,22 @@ type dockerBinding struct {
 	Type        string
 }
 
-func validatedBindings(ports []dockerBinding) DockerPorts {
-	if len(ports) > 64 {
+func validatedBindings(data []byte) DockerPorts {
+	if string(data) == `"limit"` {
 		return `"limit"`
 	}
-	for _, b := range ports {
+	var ports []struct {
+		IP          string `json:"a"`
+		PublicPort  uint16 `json:"u"`
+		PrivatePort uint16 `json:"d"`
+		Type        string `json:"y"`
+	}
+	if len(data) > 16<<10 || !strictDockerJSON(data, &ports) || ports == nil || len(ports) > 64 {
+		return ""
+	}
+	canonical := make([]dockerBinding, len(ports))
+	for i, b := range ports {
+		canonical[i] = dockerBinding(b)
 		if b.PrivatePort == 0 || (b.Type != "tcp" && b.Type != "udp" && b.Type != "sctp") {
 			return ""
 		}
@@ -48,29 +44,6 @@ func validatedBindings(ports []dockerBinding) DockerPorts {
 			}
 		}
 	}
-	raw, _ := json.Marshal(ports)
+	raw, _ := json.Marshal(canonical)
 	return DockerPorts(raw)
-}
-
-// NetworkSummary only derives categories and counts from validated data.
-// The public projection must never inherit a sender-provided summary.
-func (r DockerContainer) NetworkSummary() (string, string) {
-	mode := r.Mode
-	switch mode {
-	case "", "host", "none", "default", "bridge":
-	default:
-		if strings.HasPrefix(mode, "container:") {
-			mode = "shared"
-		} else {
-			mode = "custom"
-		}
-	}
-	switch r.Ports {
-	case "":
-		return mode, ""
-	case `"limit"`:
-		return mode, "limit"
-	default:
-		return mode, strconv.Itoa(strings.Count(string(r.Ports), `"PublicPort":`))
-	}
 }
