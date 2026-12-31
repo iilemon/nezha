@@ -24,12 +24,12 @@ type dockerEdit struct {
 	Health  string `json:"h"`
 }
 type dockerPatch struct {
-	Epoch   uint64
-	Sampled int64
-	Edit    map[string]dockerEdit
-	Full    []DockerContainer
-	Upsert  []DockerContainer
-	Remove  []string
+	Epoch   uint64                `json:"e"`
+	Sampled int64                 `json:"l"`
+	Edit    map[string]dockerEdit `json:"j"`
+	Full    []shortDockerRow      `json:"f"`
+	Upsert  []shortDockerRow      `json:"u"`
+	Remove  []string              `json:"d"`
 }
 
 // Build a new candidate first. Deletions must name a current ID, and an ID
@@ -39,9 +39,14 @@ func (p dockerPatch) apply(old []DockerContainer) []DockerContainer {
 		if p.Upsert != nil || p.Remove != nil || p.Edit != nil {
 			return nil
 		}
-		return validateRows(p.Full)
+		rows, ok := expandDockerRows(p.Full)
+		if !ok {
+			return nil
+		}
+		return validateRows(rows)
 	}
-	if old == nil || len(p.Upsert) > 512 || len(p.Edit) > 512 || len(p.Remove) > 512 {
+	upserts, ok := expandDockerRows(p.Upsert)
+	if !ok || old == nil || len(p.Edit) > 512 || len(p.Remove) > 512 {
 		return nil
 	}
 	rows := make(map[string]DockerContainer, len(old))
@@ -68,7 +73,7 @@ func (p dockerPatch) apply(old []DockerContainer) []DockerContainer {
 		rows[id] = r
 		seen[id] = true
 	}
-	for _, r := range p.Upsert {
+	for _, r := range upserts {
 		if seen[r.ID] {
 			return nil
 		}
@@ -130,7 +135,7 @@ func (s *dockerSnapshot) receive(r *pb.TaskResult, now time.Time) {
 	consecutive := r.Id == s.seq+1 && !s.desynced
 	s.desynced = true
 	var p dockerPatch
-	if !r.Successful || len(r.Data) > 512<<10 || len(r.Data) < 2 || r.Data[0] != '{' || !p.decode([]byte(r.Data)) {
+	if !r.Successful || len(r.Data) > 512<<10 || len(r.Data) < 2 || r.Data[0] != '{' || !strictDockerJSON([]byte(r.Data), &p) {
 		return
 	}
 	if p.Full == nil && (!consecutive || (p.Edit == nil && p.Upsert == nil && p.Remove == nil && r.Data != "{}")) {

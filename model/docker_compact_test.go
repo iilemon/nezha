@@ -8,9 +8,9 @@ import (
 )
 
 func TestDockerPatchIsolation(t *testing.T) {
-	a := DockerContainer{ID: strings.Repeat("a", 64), Image: "app:v1", State: "running", Name: "a"}
-	b := DockerContainer{ID: strings.Repeat("c", 64), Name: "b", State: "running", Image: a.Image}
-	full := dockerPatch{Full: []DockerContainer{a, b}}
+	a := shortDockerRow{ID: strings.Repeat("a", 64), Image: "app:v1", State: "running", Name: "a"}
+	b := shortDockerRow{ID: strings.Repeat("c", 64), Name: "b", State: "running", Image: a.Image}
+	full := dockerPatch{Full: []shortDockerRow{a, b}}
 	rows := full.apply(nil)
 	require.Equal(t, a.Image, rows[1].Image)
 	e := dockerPatch{Edit: map[string]dockerEdit{a.ID: {Name: "renamed", State: "paused"}}}
@@ -28,8 +28,8 @@ func TestDockerPatchIsolation(t *testing.T) {
 	e.Remove = []string{a.ID}
 	require.Nil(t, e.apply(rows))
 	e.Remove = nil
-	e.Upsert = []DockerContainer{a}
+	e.Upsert = []shortDockerRow{a}
 	require.Nil(t, e.apply(rows))
 	b.Image = "^0"
-	require.Nil(t, (dockerPatch{Full: []DockerContainer{a, b}}).apply(nil))
+	require.Nil(t, (dockerPatch{Full: []shortDockerRow{a, b}}).apply(nil))
 }

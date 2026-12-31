@@ -61,26 +61,3 @@ func expandDockerRows(rows []shortDockerRow) ([]DockerContainer, bool) {
 	}
 	return result, true
 }
-func (p *dockerPatch) decode(data []byte) bool {
-	var frame struct {
-		Epoch   uint64                `json:"e"`
-		Sampled int64                 `json:"l"`
-		Edit    map[string]dockerEdit `json:"j"`
-		Full    []shortDockerRow      `json:"f"`
-		Upsert  []shortDockerRow      `json:"u"`
-		Remove  []string              `json:"d"`
-	}
-	if !strictDockerJSON(data, &frame) {
-		return false
-	}
-	full, ok := expandDockerRows(frame.Full)
-	if !ok {
-		return false
-	}
-	upsert, ok := expandDockerRows(frame.Upsert)
-	if !ok {
-		return false
-	}
-	*p = dockerPatch{Epoch: frame.Epoch, Sampled: frame.Sampled, Edit: frame.Edit, Full: full, Upsert: upsert, Remove: frame.Remove}
-	return true
-}
