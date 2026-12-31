@@ -13,8 +13,9 @@ import (
 )
 
 func TestDockerControlInFlight(t *testing.T) {
-	scenarios := []string{"metadata", "owner", "epoch", "demoted", "stream", "timeout", "confirmed-refusal", "private-reason", "source", "source-demoted", "edit", "unexpected-source"}
-	reasons := []string{"compose_labels", "compose_multiple", "compose_path", "compose_mismatch", "compose_yaml", "compose_cli", "compose_unsafe"}
+	scenarios := []string{"metadata", "owner", "epoch", "demoted", "stream", "timeout", "confirmed-refusal", "private-reason", "source", "source-demoted", "source-path", "source-index", "edit", "unexpected-source"}
+	reasons := []string{"compose_labels", "compose_path", "compose_mismatch", "compose_yaml", "compose_cli", "compose_unsafe"}
+	files := []string{"compose.yml", "site override.yaml"}
 	for _, scenario := range append(scenarios, reasons...) {
 		t.Run(scenario, func(t *testing.T) {
 			transfer, cleanup := setupTransferFixture(t)
@@ -41,7 +42,7 @@ func TestDockerControlInFlight(t *testing.T) {
 			}
 			revision := strings.Repeat("a", 64)
 			if preview || loading || scenario == "edit" {
-				op.Action = "compose"
+				op.Action, op.File = "compose", 1
 				if scenario == "edit" {
 					op.Revision, op.YAML = revision, strings.Repeat("x", 65536)
 				}
@@ -67,6 +68,7 @@ func TestDockerControlInFlight(t *testing.T) {
 			select {
 			case task := <-stream.tasks:
 				require.NoError(t, json.Unmarshal([]byte(task.Data), &req))
+				require.Equal(t, op.File, req.File)
 			case <-ctx.Done():
 				t.Fatal("task not dispatched")
 			}
@@ -92,7 +94,12 @@ func TestDockerControlInFlight(t *testing.T) {
 			}
 			if scenario != "timeout" {
 				DockerResult(s, `{"request":"stale","code":"refused"}`)
-				reply := DockerReply{Request: req.Request, Code: "done", Reason: "compose_path"}
+				reply := DockerReply{Request: req.Request, Code: "done", Reason: "compose_path", Replicas: 3, Files: files}
+				if scenario == "source-path" {
+					reply.Files = []string{files[0], "/private/site.yaml"}
+				} else if scenario == "source-index" {
+					reply.Files = files[:1]
+				}
 				reply.YAML, reply.Revision = strings.Repeat("x", 65536), revision
 				if loading || scenario == "unexpected-source" {
 					reply.Code, reply.Compose = "source", true
@@ -133,18 +140,26 @@ func TestDockerControlInFlight(t *testing.T) {
 				require.NoError(t, result.err)
 				require.Equal(t, 65536, len(result.reply.YAML))
 				require.Equal(t, revision, result.reply.Revision)
+				require.Equal(t, files, result.reply.Files)
+				require.Equal(t, 3, result.reply.Replicas)
 				require.Empty(t, result.reply.Reason)
-			case "source-demoted", "unexpected-source":
+			case "source-demoted", "source-path", "source-index", "unexpected-source":
 				require.Error(t, result.err)
 				require.Nil(t, result.reply)
 			case "edit":
 				require.NoError(t, result.err)
 				require.Empty(t, result.reply.YAML)
 				require.Empty(t, result.reply.Revision)
+				require.Empty(t, result.reply.Files)
+				require.Equal(t, 3, result.reply.Replicas)
 				op.Token = result.reply.Token
 				require.NotEmpty(t, op.Token)
 				_, err := ControlDocker(ctx, 7, 5, "other", op)
 				require.Error(t, err)
+				op.File = 0
+				_, err = ControlDocker(ctx, 7, 5, "login", op)
+				require.Error(t, err)
+				op.File = 1
 				op.YAML = "changed"
 				_, err = ControlDocker(ctx, 7, 5, "login", op)
 				require.Error(t, err)

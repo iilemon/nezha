@@ -7,17 +7,20 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"github.com/nezhahq/nezha/model"
-	pb "github.com/nezhahq/nezha/proto"
 	"regexp"
 	"sync"
 	"time"
+
+	"github.com/nezhahq/nezha/model"
+	pb "github.com/nezhahq/nezha/proto"
 )
 
 const DockerControlType = 0x444f4303
 const DockerControlLimit = 400 << 10 // allow JSON escaping for a 64 KiB document
+const maxComposeFiles = 64
 
 type DockerOperation struct {
+	File     int    `json:"file,omitempty"` // Index in Compose's ordered -f list, never a client path.
 	YAML     string `json:"yaml,omitempty"`
 	Revision string `json:"revision,omitempty"`
 	ID       string `json:"id"`
@@ -34,15 +37,17 @@ type DockerRequest struct {
 	Expires int64
 }
 type DockerReply struct {
-	YAML     string `json:"yaml,omitempty"`
-	Revision string `json:"revision,omitempty"`
-	Request  string `json:"request,omitempty"`
-	Code     string `json:"code"`
-	Token    string `json:"token,omitempty"`
-	Before   string `json:"before,omitempty"`
-	After    string `json:"after,omitempty"`
-	Compose  bool   `json:"compose,omitempty"`
-	Reason   string `json:"reason,omitempty"`
+	Files    []string `json:"files,omitempty"`
+	Replicas int      `json:"replicas,omitempty"`
+	YAML     string   `json:"yaml,omitempty"`
+	Revision string   `json:"revision,omitempty"`
+	Request  string   `json:"request,omitempty"`
+	Code     string   `json:"code"`
+	Token    string   `json:"token,omitempty"`
+	Before   string   `json:"before,omitempty"`
+	After    string   `json:"after,omitempty"`
+	Compose  bool     `json:"compose,omitempty"`
+	Reason   string   `json:"reason,omitempty"`
 }
 
 type pendingDocker struct {
@@ -72,6 +77,7 @@ var operations = struct {
 var invalidDocker = errors.New("container operation not available, refresh and preview again")
 var revisionPattern = regexp.MustCompile("^[0-9a-f]{64}$")
 var safeValue = regexp.MustCompile("^[a-z0-9.-]*$")
+var composeBasename = regexp.MustCompile(`(?i)^[^/\\[:cntrl:]]*\.ya?ml$`)
 
 func DockerResult(server *model.Server, raw string) {
 	var r DockerReply
@@ -92,10 +98,10 @@ func (op DockerOperation) valid() bool {
 		return false
 	}
 	if op.Action == "compose" {
-		return op.Old == 0 && op.Value == "" && op.Confirm == "" && (op.YAML == "" && op.Revision == "" && op.Token == "" ||
-			validSource(op.YAML, op.Revision))
+		return op.File >= 0 && op.File < maxComposeFiles && op.Old == 0 && op.Value == "" && op.Confirm == "" &&
+			(op.YAML == "" && op.Revision == "" && op.Token == "" || validSource(op.YAML, op.Revision))
 	}
-	if op.YAML != "" || op.Revision != "" || op.Confirm != "" && op.Action != "delete" {
+	if op.File != 0 || op.YAML != "" || op.Revision != "" || op.Confirm != "" && op.Action != "delete" {
 		return false
 	}
 	switch op.Action {
@@ -232,24 +238,32 @@ func ControlDocker(ctx context.Context, id, user uint64, login string, op Docker
 		loading := op.Action == "compose" && op.YAML == ""
 		switch r.Code {
 		case "source":
-			if !loading || !r.Compose || !validSource(r.YAML, r.Revision) {
+			if !loading || !r.Compose || r.Replicas < 1 || op.File >= len(r.Files) || len(r.Files) > maxComposeFiles || !validSource(r.YAML, r.Revision) {
 				return nil, invalidDocker
 			}
-			return &DockerReply{Code: "source", Compose: true, YAML: r.YAML, Revision: r.Revision}, nil
+			for _, file := range r.Files {
+				if len(file) > 255 || !composeBasename.MatchString(file) {
+					return nil, invalidDocker
+				}
+			}
+			return &DockerReply{Code: "source", Compose: true, YAML: r.YAML, Revision: r.Revision, Files: r.Files, Replicas: r.Replicas}, nil
 		case "preview":
-			if loading || confirm || op.Action == "compose" && !r.Compose ||
+			if loading || confirm || op.Action == "compose" && (!r.Compose || r.Replicas < 1) ||
 				len(r.Token) != 32 || len(r.Before) > 24 || len(r.After) > 24 || !safeValue.MatchString(r.Before+r.After+r.Token) {
 				return nil, invalidDocker
 			}
+			reply := &DockerReply{Code: r.Code, Token: r.Token, Compose: r.Compose}
 			if op.Action == "compose" {
-				r.Before, r.After = "", ""
+				reply.Replicas = r.Replicas
+			} else {
+				reply.Before, reply.After = r.Before, r.After
 			}
 			key.token = r.Token
 			key.until = time.Now().Add(25 * time.Second)
 			operations.Lock()
 			operations.plans[id] = key
 			operations.Unlock()
-			return &DockerReply{Code: r.Code, Token: r.Token, Before: r.Before, After: r.After, Compose: r.Compose}, nil
+			return reply, nil
 		case "done", "reverted", "uncertain", "refused", "conflict":
 			if !confirm && r.Code != "refused" && r.Code != "conflict" {
 				return nil, invalidDocker
@@ -262,7 +276,7 @@ func ControlDocker(ctx context.Context, id, user uint64, login string, op Docker
 			}
 			if r.Code == "refused" && !confirm {
 				switch r.Reason {
-				case "compose_labels", "compose_multiple", "compose_path", "compose_mismatch", "compose_yaml", "compose_cli", "compose_unsafe":
+				case "compose_labels", "compose_path", "compose_mismatch", "compose_yaml", "compose_cli", "compose_unsafe":
 					return &DockerReply{Code: r.Code, Reason: r.Reason}, nil
 				}
 			}
