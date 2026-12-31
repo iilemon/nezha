@@ -107,7 +107,7 @@ func (op DockerOperation) valid() bool {
 	switch op.Action {
 	case "delete":
 		return op.Name != "" && (op.Token == "" && op.Confirm == "" || op.Token != "" && op.Confirm == op.Name)
-	case "start", "stop", "restart", "policy", "memory", "cpu", "port":
+	case "start", "stop", "restart", "policy", "port":
 		return true
 	}
 	return false
@@ -148,7 +148,7 @@ func ControlDocker(ctx context.Context, id, user uint64, login string, op Docker
 					return row.Compose != nil && *row.Compose
 				case "delete":
 					return row.State == "exited"
-				case "policy", "memory", "cpu", "port":
+				case "policy", "port":
 					return row.Compose != nil && !*row.Compose
 				}
 				return true
