@@ -1,14 +1,15 @@
 package model
 
 import (
-	"github.com/stretchr/testify/require"
 	"strings"
 	"testing"
+
+	"github.com/stretchr/testify/require"
 )
 
-func TestDockerPackedPatch(t *testing.T) {
+func TestDockerPatchIsolation(t *testing.T) {
 	a := DockerContainer{ID: strings.Repeat("a", 64), Image: "app:v1", State: "running", Name: "a"}
-	b := DockerContainer{ID: strings.Repeat("c", 64), Name: "b", State: "running", Image: "^0"}
+	b := DockerContainer{ID: strings.Repeat("c", 64), Name: "b", State: "running", Image: a.Image}
 	full := dockerPatch{Full: []DockerContainer{a, b}}
 	rows := full.apply(nil)
 	require.Equal(t, a.Image, rows[1].Image)
@@ -29,8 +30,6 @@ func TestDockerPackedPatch(t *testing.T) {
 	e.Remove = nil
 	e.Upsert = []DockerContainer{a}
 	require.Nil(t, e.apply(rows))
-	for _, bad := range []string{"^-1", "^1", "^00", "^2"} {
-		b.Image = bad
-		require.Nil(t, (dockerPatch{Full: []DockerContainer{a, b}}).apply(nil))
-	}
+	b.Image = "^0"
+	require.Nil(t, (dockerPatch{Full: []DockerContainer{a, b}}).apply(nil))
 }

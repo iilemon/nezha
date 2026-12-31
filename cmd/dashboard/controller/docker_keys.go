@@ -34,15 +34,14 @@ var dockerAliases = map[string]byte{
 	"compose": 'o', "network_mode": 'm', "ports": 'p', "created": 'c', "started": 't',
 	"id": 'i', "name": 'n', "image": 'g', "state": 's', "health": 'h',
 	"IP": 'a', "PublicPort": 'u', "PrivatePort": 'd', "Type": 'y',
-	"manage": 'm', "summary": 's', "server_time": 't', "base": 'b', "edits": 'e', "removed": 'r', "keep": 'k',
+	"manage": 'm', "summary": 's', "server_time": 't',
 	"version": 'v', "unchanged": 'u', "polling": 'p', "status": 'q', "updated_at": 'a',
 	"containers": 'c', "changes": 'h', "kind": 'k', "at": 'a', "disabled": 'd', "nodes": 'z', "next": 'x',
 }
 
 // Only for compact JSON produced by json.Marshal on our Docker transport
 // structs. Work in place on a private buffer, never on a shared snapshot.
-// Skip string values (including escaped quotes), IDs used as map keys and
-// the existing n/s/h edits. Values, empty vectors and nulls stay untouched.
+// Leave all string values (including escaped quotes) untouched.
 func dockerKeys(raw []byte) []byte {
 	dst := raw[:0]
 	last := 0

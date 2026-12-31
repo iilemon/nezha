@@ -77,8 +77,7 @@ func dockerFleet(c *gin.Context) (*fleetPage, error) {
 			result.Next = result.Nodes[fleetBatch-1].ID
 			break
 		}
-		key := pageKey{uid, s.GetUserID(), id, false}
-		v := pages.adminPage(key, s.DockerInventory(now), callerIsAdmin(c), true, versions[id], now)
+		v := adminPage(s.DockerInventory(now), callerIsAdmin(c), versions[id], now)
 		if v.Status != "ready" {
 			v.Polling = false
 		}

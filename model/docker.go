@@ -33,24 +33,20 @@ type DockerChange struct {
 }
 
 type DockerInventory struct {
-	Manage     bool                 `json:"manage,omitempty"`
-	Summary    *[4]int              `json:"summary,omitempty"`
-	EventEpoch uint64               `json:"-"`
-	EventLoss  uint64               `json:"-"`
-	EngineDown bool                 `json:"-"`
-	ServerTime int64                `json:"server_time,omitempty"`
-	Session    string               `json:"-"`
-	Base       string               `json:"base,omitempty"`
-	Edits      map[string][3]string `json:"edits,omitempty"`
-	Removed    []string             `json:"removed,omitempty"`
-	Keep       int                  `json:"keep,omitempty"`
-	Version    string               `json:"version,omitempty"`
-	Unchanged  bool                 `json:"unchanged,omitempty"`
-	Polling    bool                 `json:"polling,omitempty"`
-	Status     string               `json:"status"`
-	UpdatedAt  int64                `json:"updated_at"`
-	Containers []DockerContainer    `json:"containers"`
-	Changes    []DockerChange       `json:"changes"`
+	Manage     bool              `json:"manage,omitempty"`
+	Summary    *[4]int           `json:"summary,omitempty"`
+	EventEpoch uint64            `json:"-"`
+	EventLoss  uint64            `json:"-"`
+	EngineDown bool              `json:"-"`
+	ServerTime int64             `json:"server_time,omitempty"`
+	Session    string            `json:"-"`
+	Version    string            `json:"version,omitempty"`
+	Unchanged  bool              `json:"unchanged,omitempty"`
+	Polling    bool              `json:"polling,omitempty"`
+	Status     string            `json:"status"`
+	UpdatedAt  int64             `json:"updated_at"`
+	Containers []DockerContainer `json:"containers"`
+	Changes    []DockerChange    `json:"changes"`
 }
 
 // Immutable after publication. The holder is replaced on disconnect, and

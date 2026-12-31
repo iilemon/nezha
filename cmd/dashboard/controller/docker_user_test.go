@@ -3,7 +3,6 @@ package controller
 import (
 	"strconv"
 	"testing"
-	"time"
 
 	"github.com/nezhahq/nezha/model"
 	"github.com/nezhahq/nezha/service/singleton"
@@ -39,12 +38,14 @@ func TestDockerUserProjection(t *testing.T) {
 	probe := userSnapshot(v, true, "")
 	require.Nil(t, probe.Containers)
 	require.Empty(t, probe.Version)
+	require.Zero(t, probe.ServerTime)
+	require.Zero(t, publicSnapshot(v, false).ServerTime)
 	same := userSnapshot(v, false, "v1")
 	require.True(t, same.Unchanged)
 	require.Nil(t, same.Containers)
-	view := userSnapshot(v, false, "")
+	view := userSnapshot(v, false, "old")
+	require.Positive(t, view.ServerTime)
 	require.Nil(t, view.Changes)
-
 	require.EqualValues(t, 2, view.Containers[0].Started)
 
 	for _, status := range []string{"offline", "stale", "error", "unavailable"} {
@@ -56,47 +57,11 @@ func TestDockerUserProjection(t *testing.T) {
 	require.Equal(t, "unavailable", userSnapshot(v, true, "").Status)
 }
 
-func TestDockerUserPageIsolation(t *testing.T) {
-	now := time.Unix(100, 0)
-	p := pageCache{items: map[pageKey]pageBase{}}
-	k := pageKey{1, 1, 7, false}
-	v := model.DockerInventory{Status: "ready", Session: "a", Version: "1", Changes: []model.DockerChange{{Name: "private"}}, Containers: []model.DockerContainer{{ID: "a", Name: "a", Image: "app"}, {ID: "b", Name: "b", Image: "app"}}}
-	p.sync(k, &v, "", now)
-	v.Containers[1].Image = "app"
-	get := func(base string) *model.DockerInventory { return p.userPage(k, v, false, true, base, now) }
-	require.Empty(t, p.userPage(k, v, true, true, "1", now).Version)
-	require.Len(t, p.items, 1)
-	require.Zero(t, p.userPage(k, v, true, false, "", now).ServerTime)
-	require.Zero(t, publicSnapshot(v, false).ServerTime)
-	require.Equal(t, now.Unix(), p.userPage(k, v, false, false, "", now).ServerTime)
-	full := get("1")
-	require.Equal(t, "^0", full.Containers[1].Image)
-	require.Nil(t, full.Changes)
-	require.Equal(t, now.Unix(), full.ServerTime)
-	require.True(t, get("1").Unchanged)
-	v.Version = "2"
-	v.Containers[0].Name = "renamed"
-	v.Containers = v.Containers[:1]
-	delta := get("1")
-	require.Equal(t, "1", delta.Base)
-	require.Equal(t, []string{"b"}, delta.Removed)
-	require.Equal(t, "renamed", delta.Edits["a"][0])
-	require.Empty(t, delta.Changes)
-	require.Empty(t, get("lost").Base)
-	require.Empty(t, p.userPage(k, v, false, false, "1", now).Base)
-	v.Status = "error"
-	require.Nil(t, get("2").Containers)
-	v.Status = "ready"
-	v.Version = "3"
-	v.Session = "b"
-	require.Empty(t, get("2").Base)
-}
-
 func TestDockerPublicAccess(t *testing.T) {
 	cleanup, _ := setupMCPTest(t)
 	defer cleanup()
 	node, _ := singleton.ServerShared.Get(7)
-	c := dockerReadContext("7", "/tab?patch=1&version=spoof")
+	c := dockerReadContext("7", "/tab?version=spoof")
 	c.Request.Header.Set("X-Nezha-User", "0")
 	require.Equal(t, "hidden", visibility(model.ConfigDashboard{}))
 	singleton.Conf.DockerVisibility = "authorized"

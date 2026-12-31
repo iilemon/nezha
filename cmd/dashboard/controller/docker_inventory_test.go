@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
@@ -97,4 +98,28 @@ func TestComposeTransport(t *testing.T) {
 	c.Request = httptest.NewRequest("POST", "https://example.net/", nil)
 	c.Request.Header.Set("X-Nezha-User", "5")
 	require.True(t, composeTransport(c, 5))
+}
+
+func TestDockerVersionHints(t *testing.T) {
+	now := time.Now()
+	v := model.DockerInventory{
+		Status: "ready", Version: "new", Manage: true,
+		Containers: []model.DockerContainer{{ID: "a", Name: "renamed"}},
+		Changes:    []model.DockerChange{{Kind: "removed", ID: "b"}},
+	}
+	same := adminPage(v, true, "new", now)
+	require.True(t, same.Unchanged)
+	require.Nil(t, same.Containers)
+	require.Nil(t, same.Changes)
+	for _, hint := range []string{"", "old", "m-new"} {
+		page := adminPage(v, true, hint, now)
+		require.False(t, page.Unchanged)
+		require.Equal(t, v.Containers, page.Containers)
+		require.Equal(t, v.Changes, page.Changes)
+	}
+	member := adminPage(v, false, "new", now)
+	require.False(t, member.Unchanged)
+	require.False(t, member.Manage)
+	v.Status = "stale"
+	require.Equal(t, model.DockerInventory{Status: "stale"}, adminPage(v, true, "new", now))
 }

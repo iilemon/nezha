@@ -7,7 +7,9 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"maps"
 	"regexp"
+	"slices"
 	"sync"
 	"time"
 
@@ -168,11 +170,7 @@ func ControlDocker(ctx context.Context, id, user uint64, login string, op Docker
 	key := dockerTicket{op.Token, op.digest(login), user, owner, epoch, v.Session, time.Time{}}
 	operations.Lock()
 	now := time.Now()
-	for k, plan := range operations.plans {
-		if now.After(plan.until) {
-			delete(operations.plans, k)
-		}
-	}
+	maps.DeleteFunc(operations.plans, func(_ uint64, plan dockerTicket) bool { return !now.Before(plan.until) })
 	if _, ok := operations.pending[id]; ok || len(operations.pending) >= 32 || len(operations.plans) >= 256 && !confirm {
 		operations.Unlock()
 		return nil, invalidDocker
@@ -290,19 +288,16 @@ func pauseDocker(id uint64, name string, deleted bool) {
 	defer operations.Unlock()
 	now := time.Now()
 	for k, all := range operations.pauses {
-		live := all[:0]
-		for _, p := range all {
-			if p.until.After(now) && (k != id || p.name != name) {
-				live = append(live, p)
-			}
-		}
+		live := slices.DeleteFunc(all, func(p dockerPause) bool {
+			return !p.until.After(now) || k == id && p.name == name
+		})
 		if len(live) == 0 {
 			delete(operations.pauses, k)
 		} else {
 			operations.pauses[k] = live
 		}
 	}
-	if len(operations.pauses) < 256 && len(operations.pauses[id]) < 64 {
+	if (len(operations.pauses) < 256 || operations.pauses[id] != nil) && len(operations.pauses[id]) < 64 {
 		operations.pauses[id] = append(operations.pauses[id], dockerPause{name, now.Add(55 * time.Second), deleted})
 	}
 }
@@ -320,9 +315,7 @@ func pausedDocker(id uint64, name string, now time.Time) (bool, bool) {
 func clearPause(id uint64, name string) {
 	operations.Lock()
 	defer operations.Unlock()
-	for i, p := range operations.pauses[id] {
-		if p.name == name {
-			operations.pauses[id][i].until = time.Time{}
-		}
+	if all := operations.pauses[id]; len(all) > 0 {
+		operations.pauses[id] = slices.DeleteFunc(all, func(p dockerPause) bool { return p.name == name })
 	}
 }

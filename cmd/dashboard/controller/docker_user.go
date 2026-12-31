@@ -21,7 +21,7 @@ func userSnapshot(v model.DockerInventory, probe bool, version string) *model.Do
 	if probe || out.Status != "ready" {
 		return out
 	}
-	out.Session = v.Session
+	out.ServerTime = time.Now().Unix()
 	out.UpdatedAt = v.UpdatedAt
 	out.Version = v.Version
 	if version != "" && version == v.Version {
@@ -30,30 +30,12 @@ func userSnapshot(v model.DockerInventory, probe bool, version string) *model.Do
 	}
 	out.Containers = make([]model.DockerContainer, len(v.Containers))
 	for i, r := range v.Containers {
-
 		out.Containers[i] = model.DockerContainer{Mode: r.Mode, Ports: r.Ports, ID: r.ID, Name: r.Name, Image: r.Image, State: r.State, Health: r.Health, Created: r.Created, Started: r.Started}
 	}
 	return out
 }
 
-// Project first, then delta-encode in a separate namespace. Never cache a
-// probe or reuse the administrator's history in the user tab.
-func (p *pageCache) userPage(k pageKey, v model.DockerInventory, probe, patch bool, base string, now time.Time) *model.DockerInventory {
-	if !patch || probe || v.Status != "ready" || v.Version == "" {
-		out := userSnapshot(v, probe, base)
-		if !probe && out.Status == "ready" {
-			out.ServerTime = now.Unix()
-		}
-		return out
-	}
-	k.tab = true
-	out := userSnapshot(v, false, "")
-	out.ServerTime = now.Unix()
-	p.sync(k, out, base, now)
-	return out
-}
-
-// This projection has no cursor, identity, history or cache entry.
+// Public views never expose identifiers, versions or history.
 func publicSnapshot(v model.DockerInventory, probe bool) *model.DockerInventory {
 	out := userSnapshot(v, true, "")
 	if !probe && out.Status == "ready" {

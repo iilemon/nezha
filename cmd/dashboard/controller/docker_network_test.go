@@ -2,23 +2,19 @@ package controller
 
 import (
 	"encoding/json"
-	"github.com/nezhahq/nezha/model"
-	"github.com/stretchr/testify/require"
-
 	"testing"
 	"time"
+
+	"github.com/nezhahq/nezha/model"
+	"github.com/stretchr/testify/require"
 )
 
 func TestDockerNetworkProjection(t *testing.T) {
 	row := model.DockerContainer{ID: "a", Name: "app", Mode: "container:secret", Ports: `[{"IP":"192.0.2.3","PublicPort":18080,"PrivatePort":80,"Type":"tcp"}]`}
 	raw := model.DockerInventory{Status: "ready", Version: "v1", Session: "s", Containers: []model.DockerContainer{row}}
-	p := pageCache{items: map[pageKey]pageBase{}}
-	k := pageKey{1, 1, 1, false}
 	now := time.Now()
 	read := func(admin bool, base string) model.DockerInventory {
-		v := adminProjection(raw, admin)
-		p.sync(k, &v, base, now)
-		return v
+		return adminPage(raw, admin, base, now)
 	}
 	check := func(v model.DockerInventory) {
 		data, err := json.Marshal(v)
@@ -33,18 +29,17 @@ func TestDockerNetworkProjection(t *testing.T) {
 	member := read(false, admin.Version)
 	require.Equal(t, row.Ports, member.Containers[0].Ports)
 	require.False(t, member.Unchanged)
-	require.Empty(t, member.Base)
 	require.Equal(t, row.Mode, member.Containers[0].Mode)
 	require.True(t, read(false, member.Version).Unchanged)
-	user := p.userPage(k, raw, false, true, "", now)
+	user := userSnapshot(raw, false, "")
 	check(*publicSnapshot(raw, false))
 	require.Equal(t, row.Ports, user.Containers[0].Ports)
 	raw.Version = "v2"
 	raw.Containers = []model.DockerContainer{{ID: "a", Name: "app", Mode: "secret-net", Ports: "[]"}}
-	delta := p.userPage(k, raw, false, true, user.Version, now)
-	require.Equal(t, "secret-net", delta.Containers[0].Mode)
-	require.Equal(t, "v1", delta.Base)
-	require.Equal(t, model.DockerPorts("[]"), delta.Containers[0].Ports)
+	updated := userSnapshot(raw, false, user.Version)
+	require.Equal(t, "secret-net", updated.Containers[0].Mode)
+	require.False(t, updated.Unchanged)
+	require.Equal(t, model.DockerPorts("[]"), updated.Containers[0].Ports)
 	check(*publicSnapshot(raw, false))
 	require.Equal(t, "secret-net", read(true, member.Version).Containers[0].Mode)
 }

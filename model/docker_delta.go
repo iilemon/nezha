@@ -32,34 +32,16 @@ type dockerPatch struct {
 	Remove  []string
 }
 
-func expandImages(rows []DockerContainer) bool {
-	if len(rows) > 512 {
-		return false
-	}
-	for i, r := range rows {
-		if !strings.HasPrefix(r.Image, "^") {
-			continue
-		}
-		j, err := strconv.Atoi(r.Image[1:])
-		if err != nil || j < 0 || j >= i || r.Image != "^"+strconv.Itoa(j) {
-			return false
-		}
-		source := rows[j]
-		rows[i].Image = source.Image
-	}
-	return true
-}
-
 // Build a new candidate first. Deletions must name a current ID, and an ID
 // cannot be mutated twice. Validate the entire list before publishing it.
 func (p dockerPatch) apply(old []DockerContainer) []DockerContainer {
 	if p.Full != nil {
-		if p.Upsert != nil || p.Remove != nil || p.Edit != nil || !expandImages(p.Full) {
+		if p.Upsert != nil || p.Remove != nil || p.Edit != nil {
 			return nil
 		}
 		return validateRows(p.Full)
 	}
-	if old == nil || !expandImages(p.Upsert) || len(p.Edit) > 512 || len(p.Remove) > 512 {
+	if old == nil || len(p.Upsert) > 512 || len(p.Edit) > 512 || len(p.Remove) > 512 {
 		return nil
 	}
 	rows := make(map[string]DockerContainer, len(old))

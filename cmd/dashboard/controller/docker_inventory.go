@@ -92,13 +92,29 @@ func readDockerInventory(c *gin.Context, tab bool) (*model.DockerInventory, erro
 	defer release()
 	now := time.Now()
 	view := s.DockerInventory(now)
-	key := pageKey{uid, s.GetUserID(), id, tab}
-	patch, base := c.Query("patch") == "1", c.Query("version")
+	version := c.Query("version")
 	if tab {
-		return pages.userPage(key, view, c.Query("probe") == "1", patch, base, now), nil
+		return userSnapshot(view, c.Query("probe") == "1", version), nil
 	}
-	view = pages.adminPage(key, view, callerIsAdmin(c), patch, base, now)
+	view = adminPage(view, callerIsAdmin(c), version, now)
 	return &view, nil
+}
+
+// Both inventory endpoints reauthorize each read. Only a matching version
+// of the same projection permits the client to keep its existing rows.
+func adminPage(v model.DockerInventory, admin bool, version string, now time.Time) model.DockerInventory {
+	if v.Status != "ready" || v.Version == "" {
+		return model.DockerInventory{Status: v.Status, UpdatedAt: v.UpdatedAt, Polling: v.Polling}
+	}
+	if !admin {
+		v.Manage = false
+		v.Version = "m-" + v.Version
+	}
+	v.ServerTime = now.Unix()
+	if version == v.Version {
+		v.Containers, v.Changes, v.Unchanged = nil, nil, true
+	}
+	return v
 }
 
 func registerDocker(auth, optionalAuth *gin.RouterGroup, patForbidden gin.HandlerFunc) {

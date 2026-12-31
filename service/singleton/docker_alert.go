@@ -42,7 +42,7 @@ type dockerCoverage struct {
 	limited, skipped int
 }
 
-var dockerBusy, dockerWatching atomic.Bool
+var dockerBusy atomic.Bool
 var dockerAlerts dockerMonitor
 
 // Share the native cadence. No worker or queue when there are no rules.
@@ -54,19 +54,18 @@ func scheduleDockerAlerts() {
 	var rules []*model.AlertRule
 	AlertsLock.RLock()
 	for _, r := range Alerts {
-		if r != nil && r.Enabled() && r.DockerTarget() != 0 {
+		if r != nil && r.Enabled() && r.HasDocker() {
 			rules = append(rules, r)
 		}
 	}
 	AlertsLock.RUnlock()
-	if len(rules) == 0 && !dockerWatching.Load() {
+	if len(rules) == 0 && len(dockerAlerts.watches) == 0 {
 		dockerBusy.Store(false)
 		return
 	}
 	go func() {
 		defer dockerBusy.Store(false)
 		dockerAlerts.tick(rules, time.Now())
-		dockerWatching.Store(len(dockerAlerts.watches) > 0)
 	}()
 }
 
@@ -108,9 +107,13 @@ func (m *dockerMonitor) tick(rules []*model.AlertRule, now time.Time) dockerCove
 	observedAt := time.Now()
 	views := make(map[*model.Server]*model.DockerInventory)
 	scans := make(map[*model.AlertRule]*dockerSample, len(rules))
-	order := make([]*model.AlertRule, 0, len(rules))
+	potential := 0
 	for _, a := range rules {
-		server, ok := ServerShared.Get(a.DockerTarget())
+		id := a.DockerTarget()
+		if id == 0 {
+			continue
+		}
+		server, ok := ServerShared.Get(id)
 		if !ok || server == nil || !userIsAdmin(a.UserID) {
 			continue
 		}
@@ -118,8 +121,10 @@ func (m *dockerMonitor) tick(rules []*model.AlertRule, now time.Time) dockerCove
 			view := dockerObservation(server, observedAt)
 			views[server] = &view
 		}
-		scans[a] = &dockerSample{server: server, view: views[server]}
-		order = append(order, a)
+		// Avoid a separate count/sort pass when even the unfiltered rows fit.
+		slots := max(1, len(views[server].Containers))
+		scans[a] = &dockerSample{server: server, view: views[server], slots: slots}
+		potential += slots
 	}
 	for k, w := range m.watches {
 		if s := scans[k.rule]; s != nil {
@@ -133,9 +138,15 @@ func (m *dockerMonitor) tick(rules []*model.AlertRule, now time.Time) dockerCove
 	}
 	// Share remaining capacity by actual demand. Incidents are never evicted.
 	free := dockerWatchLimit - len(m.watches)
-	if len(order)*512 > free {
-		for _, a := range order {
+	if potential > free {
+		order := make([]*model.AlertRule, 0, len(scans))
+		for _, a := range rules {
 			s := scans[a]
+			if s == nil {
+				continue
+			}
+			order = append(order, a)
+			s.slots = 0
 			s.matches(a.Rules[0].Docker, func(name string, _ model.DockerContainer) {
 				if m.watches[dockerWatchKey{a, name}] == nil {
 					s.slots++
@@ -148,10 +159,6 @@ func (m *dockerMonitor) tick(rules []*model.AlertRule, now time.Time) dockerCove
 			remaining := len(order) - i
 			s.slots = min(s.slots, (free+remaining-1)/remaining)
 			free -= s.slots
-		}
-	} else {
-		for _, s := range scans {
-			s.slots = free
 		}
 	}
 	for _, a := range rules {
@@ -375,7 +382,10 @@ func (m *dockerMonitor) transition(k dockerWatchKey, w *dockerWatch, server *mod
 			return
 		}
 	}
-	if known && w.partial && bad != w.sending {
+	if !known {
+		return
+	}
+	if w.partial && bad != w.sending {
 		// Cancel the other phase's retry. Only recipients that actually saw
 		// the fault need recovery. A relapse gets a fresh native mute key.
 		w.active = !bad
@@ -386,14 +396,15 @@ func (m *dockerMonitor) transition(k dockerWatchKey, w *dockerWatch, server *mod
 			w.incident = 0
 		}
 	}
-	if known && bad == w.active {
+	if bad == w.active {
 		w.retry = time.Time{}
 		w.backoff = 0
 		if !bad {
 			w.incident = 0
 		}
+		return
 	}
-	if !known || bad == w.active || now.Before(w.retry) {
+	if now.Before(w.retry) {
 		return
 	}
 	select {
